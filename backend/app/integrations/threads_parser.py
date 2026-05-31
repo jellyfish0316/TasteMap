@@ -55,15 +55,71 @@ class ThreadsParser(SourceParser):
         # post    -> [one SourceContent]
         # profile -> one SourceContent PER post (capped at settings.profile_max_posts)
         source_type = self.detect_source_type(url)
-        html, final_url = self._fetch_html(url)
 
         if source_type == "profile":
+            html, final_url = self._fetch_profile_html(url)
             return self._parse_profile(url=url, final_url=final_url, html=html)
 
+        html, final_url = self._fetch_html(url)
         content = self._parse_post(url=url, final_url=final_url, html=html)
         if not content.text.strip() and not content.image_urls:
             raise ParseError("Could not find visible text or images on this Threads post")
         return [content]
+
+    def _fetch_profile_html(self, url: str) -> tuple[str, str]:
+        """Load a profile in a real browser and scroll until enough posts render."""
+        try:
+            from playwright.sync_api import Error as PlaywrightError
+            from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise ParseError(
+                "Threads profile import requires Playwright. Install project dependencies "
+                "and run `playwright install chromium`."
+            ) from exc
+
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page(
+                        viewport={"width": 1280, "height": 1800},
+                        user_agent=(
+                            "Mozilla/5.0 (compatible; TasteMapBot/0.1; "
+                            "+https://github.com/jellyfish0316/TasteMap)"
+                        ),
+                    )
+                    response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                    if response is not None and response.status >= 400:
+                        raise ParseError(f"Threads returned HTTP {response.status}")
+                    page.wait_for_timeout(1_500)
+                    self._scroll_profile_page(page, settings.profile_max_posts)
+                    return page.content(), page.url
+                finally:
+                    browser.close()
+        except PlaywrightTimeoutError as exc:
+            raise ParseError("Timed out while loading Threads profile") from exc
+        except PlaywrightError as exc:
+            raise ParseError(f"Could not load Threads profile in Playwright: {exc}") from exc
+
+    def _scroll_profile_page(self, page: object, max_posts: int) -> None:
+        previous_count = 0
+        stable_rounds = 0
+
+        for _ in range(20):
+            post_count = len(self._find_post_nodes(BeautifulSoup(page.content(), "html.parser")))
+            if post_count >= max_posts:
+                break
+            if post_count <= previous_count:
+                stable_rounds += 1
+            else:
+                stable_rounds = 0
+                previous_count = post_count
+            if stable_rounds >= 3:
+                break
+
+            page.mouse.wheel(0, 2500)
+            page.wait_for_timeout(1_000)
 
     def _parse_profile(self, url: str, final_url: str, html: str) -> list[SourceContent]:
         """Fan a profile out into one SourceContent per post embedded in the page.
@@ -74,8 +130,9 @@ class ThreadsParser(SourceParser):
         skipped rather than failing the whole import.
         """
         soup = BeautifulSoup(html, "html.parser")
-        handle = self._author_from_url(self._canonical_url(soup) or final_url or url) \
-            or self._author_from_url(url)
+        handle = self._author_from_url(
+            self._canonical_url(soup) or final_url or url
+        ) or self._author_from_url(url)
         suggested = f"@{handle} Threads food finds" if handle else "Threads food finds"
 
         nodes = self._find_post_nodes(soup)
@@ -117,9 +174,7 @@ class ThreadsParser(SourceParser):
             )
 
         if not contents:
-            raise ParseError(
-                "Found posts on this profile but none had readable text or images."
-            )
+            raise ParseError("Found posts on this profile but none had readable text or images.")
         return contents
 
     def _find_post_nodes(self, soup: BeautifulSoup) -> list[dict]:
@@ -269,7 +324,9 @@ class ThreadsParser(SourceParser):
         """Real post photos from the matched node (carousel-aware), not the avatar."""
 
         def best_url(image_versions2: object) -> str | None:
-            candidates = image_versions2.get("candidates") if isinstance(image_versions2, dict) else None
+            candidates = (
+                image_versions2.get("candidates") if isinstance(image_versions2, dict) else None
+            )
             if isinstance(candidates, list) and candidates:
                 url = candidates[0].get("url") if isinstance(candidates[0], dict) else None
                 return url if isinstance(url, str) else None
