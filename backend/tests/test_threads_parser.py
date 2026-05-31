@@ -265,3 +265,132 @@ def test_threads_profile_with_no_posts_is_clear_error() -> None:
             final_url="https://www.threads.com/@empty",
             html="<html><body>nothing here</body></html>",
         )
+
+
+# --------------------------------------------------------------------------- #
+# 推薦文 vs 求推薦文 — classify a post, and crawl replies for the request kind.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "台南有推薦的咖啡廳嗎？",
+        "成大附近宵夜求推薦",
+        "台北生日餐廳有推薦嗎？",
+        "有沒有推薦的拉麵店",
+        "求台中約會餐廳口袋名單",
+        "求台大/公館附近美食推薦",  # 求…<topic>…推薦 — topic sits between 求 and 推薦
+        "哪間火鍋比較推薦",
+        "any recommendations for brunch in Taipei?",
+        "looking for a good coffee shop near NCKU",
+        "can anyone recommend a ramen place?",
+    ],
+)
+def test_request_for_recs_posts_are_detected(text: str) -> None:
+    assert ThreadsParser()._looks_like_request(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "這家牛肉湯真的超強，湯頭很甜，肉也很嫩",
+        "我超推這家拉麵，湯頭濃郁不能再更愛",
+        "Little Bowl 的牛肉麵必點，超好吃",
+        "今天去吃了赤崁璽樓，環境很適合約會",
+        "",
+    ],
+)
+def test_recommendation_posts_are_not_flagged_as_requests(text: str) -> None:
+    assert ThreadsParser()._looks_like_request(text) is False
+
+
+def _post_html(description: str, canonical: str) -> str:
+    return f"""
+    <html><head>
+      <meta property="og:description" content="{description}">
+      <link rel="canonical" href="{canonical}">
+    </head></html>
+    """
+
+
+def test_threads_request_post_crawls_replies_into_a_thread_unit(monkeypatch) -> None:
+    parser = ThreadsParser()
+    canonical = "https://www.threads.com/@asker/post/REQ1"
+    html = _post_html("台南有推薦的咖啡廳嗎？", canonical)
+    monkeypatch.setattr(parser, "_fetch_html", lambda url: (html, canonical))
+
+    reply_nodes = [
+        # The question itself is harvested too — it must be dropped, not treated as a place.
+        {
+            "code": "REQ1",
+            "user": {"username": "asker"},
+            "caption": {"text": "台南有推薦的咖啡廳嗎？"},
+        },
+        {"code": "R1", "user": {"username": "bob"}, "caption": {"text": "推 St.1 Cafe，安靜好坐"}},
+        {"code": "R2", "user": {"username": "amy"}, "caption": {"text": "Kokoni 很讚"}},
+        {"code": "R3"},  # bare reference, no caption -> skipped
+    ]
+    captured: dict = {}
+
+    def fake_harvest(url: str, max_nodes: int):
+        captured["url"] = url
+        captured["max_nodes"] = max_nodes
+        return html, url, reply_nodes
+
+    monkeypatch.setattr(parser, "_harvest_via_playwright", fake_harvest)
+
+    units = parser.fetch(canonical)
+
+    assert captured["url"] == canonical
+    assert len(units) == 1
+    unit = units[0]
+    assert unit.source_type == "thread"
+    assert unit.text == "台南有推薦的咖啡廳嗎？"  # the question is shared context, not a place
+    assert [seg.text for seg in unit.segments] == ["推 St.1 Cafe，安靜好坐", "Kokoni 很讚"]
+    assert unit.segments[0].source_url == "https://www.threads.com/@bob/post/R1"
+    assert unit.author == "asker"
+    assert unit.suggested_collection_name == "台南有推薦的咖啡廳嗎"
+    assert unit.raw["kind"] == "recommendation_request"
+    assert unit.raw["reply_count"] == 2
+
+
+def test_threads_recommendation_post_never_crawls_comments(monkeypatch) -> None:
+    parser = ThreadsParser()
+    canonical = "https://www.threads.com/@foodie/post/REC1"
+    html = _post_html("這家牛肉湯真的超強，湯頭很甜，肉也很嫩", canonical)
+    monkeypatch.setattr(parser, "_fetch_html", lambda url: (html, canonical))
+
+    def boom(*args, **kwargs):
+        raise AssertionError("recommendation posts must not crawl comments")
+
+    monkeypatch.setattr(parser, "_harvest_via_playwright", boom)
+
+    units = parser.fetch(canonical)
+
+    assert len(units) == 1
+    assert units[0].source_type == "post"
+    assert units[0].text == "這家牛肉湯真的超強，湯頭很甜，肉也很嫩"
+
+
+def test_threads_request_post_with_no_replies_falls_back_to_post(monkeypatch) -> None:
+    parser = ThreadsParser()
+    canonical = "https://www.threads.com/@asker/post/REQ2"
+    html = _post_html("成大附近宵夜求推薦", canonical)
+    monkeypatch.setattr(parser, "_fetch_html", lambda url: (html, canonical))
+    # Only the question node comes back — no usable replies yet.
+    monkeypatch.setattr(
+        parser,
+        "_harvest_via_playwright",
+        lambda url, max_nodes: (
+            html,
+            url,
+            [{"code": "REQ2", "caption": {"text": "成大附近宵夜求推薦"}}],
+        ),
+    )
+
+    units = parser.fetch(canonical)
+
+    assert len(units) == 1
+    assert units[0].source_type == "post"
+    assert units[0].text == "成大附近宵夜求推薦"
