@@ -136,6 +136,22 @@ def test_threads_profile_fans_out_one_unit_per_post() -> None:
     assert all(u.suggested_collection_name == "@chef Threads food finds" for u in units)
 
 
+def test_threads_fetch_profile_uses_profile_crawler(monkeypatch) -> None:
+    parser = ThreadsParser()
+
+    def fake_fetch_profile_html(url: str) -> tuple[str, str]:
+        assert url == "https://www.threads.com/@chef"
+        return _PROFILE_HTML, "https://www.threads.com/@chef"
+
+    monkeypatch.setattr(parser, "_fetch_profile_html", fake_fetch_profile_html)
+
+    units = parser.fetch("https://www.threads.com/@chef")
+
+    assert len(units) == 2
+    assert units[0].source_url == "https://www.threads.com/@chef/post/AAA"
+    assert units[1].source_url == "https://www.threads.com/@chef/post/BBB"
+
+
 def test_threads_profile_skips_reposts_from_other_users() -> None:
     parser = ThreadsParser()
     html = """
@@ -179,6 +195,58 @@ def test_threads_profile_respects_max_posts_cap(monkeypatch) -> None:
 
     assert len(units) == 1
     assert units[0].source_url == "https://www.threads.com/@chef/post/AAA"
+
+
+class _FakeMouse:
+    def __init__(self) -> None:
+        self.wheel_calls = 0
+
+    def wheel(self, x: int, y: int) -> None:
+        self.wheel_calls += 1
+
+
+class _FakePage:
+    def __init__(self, html_snapshots: list[str]) -> None:
+        self.html_snapshots = html_snapshots
+        self.mouse = _FakeMouse()
+        self.wait_calls = 0
+
+    def content(self) -> str:
+        index = min(self.wait_calls, len(self.html_snapshots) - 1)
+        return self.html_snapshots[index]
+
+    def wait_for_timeout(self, milliseconds: int) -> None:
+        assert milliseconds == 1_000
+        self.wait_calls += 1
+
+
+def _profile_html_with_codes(*codes: str) -> str:
+    posts = ", ".join(
+        f'{{"code": "{code}", "user": {{"username": "chef"}}, '
+        f'"caption": {{"text": "Post {code}"}}}}'
+        for code in codes
+    )
+    return f"""
+    <html>
+      <head><link rel="canonical" href="https://www.threads.com/@chef"></head>
+      <body><script type="application/json">{{"data": {{"posts": [{posts}]}}}}</script></body>
+    </html>
+    """
+
+
+def test_threads_profile_scrolls_until_max_posts() -> None:
+    parser = ThreadsParser()
+    page = _FakePage(
+        [
+            _profile_html_with_codes("AAA"),
+            _profile_html_with_codes("AAA", "BBB"),
+            _profile_html_with_codes("AAA", "BBB", "CCC"),
+        ]
+    )
+
+    parser._scroll_profile_page(page, max_posts=3)
+
+    assert page.mouse.wheel_calls == 2
 
 
 def test_threads_profile_with_no_posts_is_clear_error() -> None:
