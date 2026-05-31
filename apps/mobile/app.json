@@ -18,6 +18,6 @@
       "package": "com.tastemap.app",
       "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]
     },
-    "plugins": ["expo-router", "expo-secure-store"]
+    "plugins": ["expo-router", "expo-secure-store", "./plugins/with-ios-share-extension"]
   }
 }
