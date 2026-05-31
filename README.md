@@ -113,6 +113,10 @@ TasteMap/
 **Prereqs:** Python 3.11+, Node 18+, and Docker (works on macOS / Linux / Windows-WSL2 —
 see [docs/parsers.md](docs/parsers.md#1-set-up-your-machine-one-time) for per-OS setup).
 
+> **macOS with Colima** (Docker Desktop alternative): start the VM first with `colima
+> start`, and use the **hyphenated** `docker-compose` — the `docker compose` plugin
+> subcommand isn't wired into the Homebrew docker CLI on this setup.
+
 ```bash
 # 1. Infra: Postgres+PostGIS + Redis
 docker compose -f infra/docker-compose.yml up -d     # or hyphenated docker-compose on v1
@@ -131,6 +135,32 @@ npm install
 cp .env.example .env                                  # set VITE_GOOGLE_MAPS_API_KEY
 npm run dev                                            # http://localhost:5173
 ```
+
+### Mobile app (Expo — iOS simulator)
+
+The mobile app talks to the backend at `http://localhost:8000/api/v1`, so **infra +
+backend (steps 1–2 above) must be running first**. The iOS simulator shares the host
+network, so plain `localhost` works (Android emulator uses `10.0.2.2`, handled
+automatically).
+
+```bash
+cd apps/mobile
+npx expo run:ios          # prebuild → compile native → boot simulator
+```
+
+- **Requires a native dev build, not Expo Go** — the app ships a native iOS share
+  extension config plugin ([`plugins/with-ios-share-extension.js`](apps/mobile/plugins/with-ios-share-extension.js)),
+  which Expo Go can't load.
+- **Maps use Apple Maps** (`PROVIDER_DEFAULT`); no Google Maps key is needed to render
+  the map. `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` in `.env` is only read by react-native-maps'
+  iOS build.
+- **Pod version conflicts** (e.g. `GoogleMaps` / `Google-Maps-iOS-Utils`) usually mean a
+  stale `ios/Podfile.lock` after a react-native-maps version change. Regenerate the
+  native project clean: `rm -rf ios && npx expo prebuild --platform ios --clean`.
+
+**Daily local stack** (each in its own terminal): `colima start` (if down) → step 1
+infra → step 2 backend (`uvicorn`) → mobile `npx expo run:ios`. `alembic upgrade head`
+only after a schema change, not every run.
 
 **Keys you'll want in `backend/.env`:** `ANTHROPIC_API_KEY` (extraction) and
 `GOOGLE_PLACES_API_KEY` (matching — must have **Places API (New)** enabled). To try the
