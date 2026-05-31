@@ -139,9 +139,9 @@ def test_threads_profile_fans_out_one_unit_per_post() -> None:
 def test_threads_fetch_profile_uses_profile_crawler(monkeypatch) -> None:
     parser = ThreadsParser()
 
-    def fake_fetch_profile_html(url: str) -> tuple[str, str]:
+    def fake_fetch_profile_html(url: str) -> tuple[str, str, list[dict]]:
         assert url == "https://www.threads.com/@chef"
-        return _PROFILE_HTML, "https://www.threads.com/@chef"
+        return _PROFILE_HTML, "https://www.threads.com/@chef", []
 
     monkeypatch.setattr(parser, "_fetch_profile_html", fake_fetch_profile_html)
 
@@ -206,47 +206,54 @@ class _FakeMouse:
 
 
 class _FakePage:
-    def __init__(self, html_snapshots: list[str]) -> None:
-        self.html_snapshots = html_snapshots
+    """Minimal page double: each scroll-wait makes one more post 'arrive' over the wire."""
+
+    def __init__(self, collected: dict, codes_per_wait: list[str]) -> None:
+        self.collected = collected
+        self.codes_per_wait = list(codes_per_wait)
         self.mouse = _FakeMouse()
         self.wait_calls = 0
 
-    def content(self) -> str:
-        index = min(self.wait_calls, len(self.html_snapshots) - 1)
-        return self.html_snapshots[index]
-
     def wait_for_timeout(self, milliseconds: int) -> None:
         assert milliseconds == 1_000
+        if self.wait_calls < len(self.codes_per_wait):
+            code = self.codes_per_wait[self.wait_calls]
+            self.collected[code] = {"code": code}
         self.wait_calls += 1
-
-
-def _profile_html_with_codes(*codes: str) -> str:
-    posts = ", ".join(
-        f'{{"code": "{code}", "user": {{"username": "chef"}}, '
-        f'"caption": {{"text": "Post {code}"}}}}'
-        for code in codes
-    )
-    return f"""
-    <html>
-      <head><link rel="canonical" href="https://www.threads.com/@chef"></head>
-      <body><script type="application/json">{{"data": {{"posts": [{posts}]}}}}</script></body>
-    </html>
-    """
 
 
 def test_threads_profile_scrolls_until_max_posts() -> None:
     parser = ThreadsParser()
-    page = _FakePage(
-        [
-            _profile_html_with_codes("AAA"),
-            _profile_html_with_codes("AAA", "BBB"),
-            _profile_html_with_codes("AAA", "BBB", "CCC"),
-        ]
+    collected = {"AAA": {"code": "AAA"}}  # first batch already captured before scrolling
+    page = _FakePage(collected, codes_per_wait=["BBB", "CCC"])
+
+    parser._scroll_profile_page(page, collected, max_posts=3)
+
+    # Stops the moment the 3rd post is captured: two scrolls, no wasted rounds.
+    assert page.mouse.wheel_calls == 2
+    assert set(collected) == {"AAA", "BBB", "CCC"}
+
+
+def test_threads_profile_merges_scrolled_posts() -> None:
+    # The HTML only carries the first posts; the rest were harvested from GraphQL
+    # responses while scrolling and arrive as `extra_nodes`. They must be merged
+    # in (deduped by `code`) so the profile isn't capped at the first screen.
+    parser = ThreadsParser()
+    extra = [
+        {"code": "BBB", "user": {"username": "chef"}, "caption": {"text": "Coffee at Fika."}},
+        {"code": "CCC", "user": {"username": "chef"}, "caption": {"text": "Tacos al pastor."}},
+    ]
+
+    units = parser._parse_profile(
+        url="https://www.threads.com/@chef",
+        final_url="https://www.threads.com/@chef",
+        html=_PROFILE_HTML,  # embeds AAA + BBB (+ a bare REF1 reference)
+        extra_nodes=extra,
     )
 
-    parser._scroll_profile_page(page, max_posts=3)
-
-    assert page.mouse.wheel_calls == 2
+    codes = [u.source_url.rsplit("/", 1)[-1] for u in units]
+    # AAA & BBB from HTML, CCC added from the scroll capture, BBB not duplicated.
+    assert codes == ["AAA", "BBB", "CCC"]
 
 
 def test_threads_profile_with_no_posts_is_clear_error() -> None:
