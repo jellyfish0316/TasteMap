@@ -61,6 +61,26 @@ def enqueue(db: Session, url: str, *, user_id: uuid.UUID | None = None) -> Impor
     return job
 
 
+def list_jobs(
+    db: Session, user_id: uuid.UUID, *, limit: int = 50
+) -> list[tuple[ImportJob, int]]:
+    """A user's recent import jobs (newest first) with each job's candidate count."""
+    return import_repository.list_jobs(db, user_id=user_id, limit=limit)
+
+
+def delete_job(db: Session, job_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Discard an import job (and its candidates) the user is unhappy with.
+
+    Only the owner can delete it; a job created before auth was wired (user_id
+    NULL) is treated as not found rather than letting anyone delete it.
+    """
+    job = import_repository.get_job(db, job_id)
+    if job is None or job.user_id != user_id:
+        raise NotFoundError(f"Import job {job_id} not found")
+    import_repository.delete_job(db, job)
+    db.commit()
+
+
 def run_import_job(db: Session, job_id: uuid.UUID) -> ImportJob:
     """Worker body: fetch units, extract + match each place, persist candidates.
 

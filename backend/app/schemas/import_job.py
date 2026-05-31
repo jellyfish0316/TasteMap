@@ -40,6 +40,7 @@ class ImportJobResponse(BaseModel):
 
     id: uuid.UUID
     status: ImportStatus
+    url: str
     platform: str | None = None
     source_type: str | None = None
     units_total: int
@@ -48,6 +49,9 @@ class ImportJobResponse(BaseModel):
     error: str | None = None
     created_at: datetime
     finished_at: datetime | None = None
+    #: Number of extracted candidates. Filled by the jobs-list endpoint so the
+    #: client can show "found N places"; left None on the single-job poll.
+    candidate_count: int | None = None
 
 
 class ImportCandidateResponse(BaseModel):

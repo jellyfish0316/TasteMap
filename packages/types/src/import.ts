@@ -6,6 +6,7 @@ export type MatchStatus = "pending" | "matched" | "needs_review" | "unmatched";
 export interface ImportJob {
   id: string;
   status: ImportStatus;
+  url: string;
   platform: string | null;
   source_type: string | null;
   units_total: number;
@@ -14,6 +15,8 @@ export interface ImportJob {
   error: string | null;
   created_at: string;
   finished_at: string | null;
+  // Filled by the jobs-list endpoint (GET /imports); null on the single-job poll.
+  candidate_count?: number | null;
 }
 
 export interface ImportCandidate {
