@@ -57,8 +57,8 @@ class ThreadsParser(SourceParser):
         source_type = self.detect_source_type(url)
 
         if source_type == "profile":
-            html, final_url = self._fetch_profile_html(url)
-            return self._parse_profile(url=url, final_url=final_url, html=html)
+            html, final_url, nodes = self._fetch_profile_html(url)
+            return self._parse_profile(url=url, final_url=final_url, html=html, extra_nodes=nodes)
 
         html, final_url = self._fetch_html(url)
         content = self._parse_post(url=url, final_url=final_url, html=html)
@@ -66,8 +66,17 @@ class ThreadsParser(SourceParser):
             raise ParseError("Could not find visible text or images on this Threads post")
         return [content]
 
-    def _fetch_profile_html(self, url: str) -> tuple[str, str]:
-        """Load a profile in a real browser and scroll until enough posts render."""
+    def _fetch_profile_html(self, url: str) -> tuple[str, str, list[dict]]:
+        """Load a profile in a real browser and scroll, harvesting posts as they stream.
+
+        Threads server-renders only the first batch of posts into the page; the
+        rest stream in over GraphQL/XHR while you scroll and get injected into the
+        DOM, never re-emitted as ``<script type="application/json">`` blobs. So we
+        listen to every network response and pull post nodes straight from the
+        GraphQL JSON (the same shape ``_find_post_nodes`` keys on), scrolling until
+        we have ``profile_max_posts``. Returns the final HTML (for the handle /
+        canonical link) plus every captured post node.
+        """
         try:
             from playwright.sync_api import Error as PlaywrightError
             from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -77,6 +86,23 @@ class ThreadsParser(SourceParser):
                 "Threads profile import requires Playwright. Install project dependencies "
                 "and run `playwright install chromium`."
             ) from exc
+
+        collected: dict[str, dict] = {}
+
+        def harvest_response(response: object) -> None:
+            # Pull post nodes out of GraphQL/XHR JSON as it arrives. A single
+            # unreadable response (binary, redirect, already-discarded body) must
+            # never bubble up and abort the scroll.
+            try:
+                content_type = response.headers.get("content-type", "")
+                if not any(token in content_type for token in ("json", "javascript")):
+                    return
+                body = response.text()
+                if not body or '"code"' not in body:
+                    return
+                self._collect_post_nodes(json.loads(body.removeprefix("for (;;);")), collected)
+            except Exception:
+                return
 
         try:
             with sync_playwright() as playwright:
@@ -89,12 +115,16 @@ class ThreadsParser(SourceParser):
                             "+https://github.com/jellyfish0316/TasteMap)"
                         ),
                     )
+                    page.on("response", harvest_response)
                     response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
                     if response is not None and response.status >= 400:
                         raise ParseError(f"Threads returned HTTP {response.status}")
                     page.wait_for_timeout(1_500)
-                    self._scroll_profile_page(page, settings.profile_max_posts)
-                    return page.content(), page.url
+                    # Seed from the server-rendered HTML too — the first batch can
+                    # live only in embedded JSON, never in a captured response.
+                    self._collect_post_nodes_from_html(page.content(), collected)
+                    self._scroll_profile_page(page, collected, settings.profile_max_posts)
+                    return page.content(), page.url, list(collected.values())
                 finally:
                     browser.close()
         except PlaywrightTimeoutError as exc:
@@ -102,12 +132,18 @@ class ThreadsParser(SourceParser):
         except PlaywrightError as exc:
             raise ParseError(f"Could not load Threads profile in Playwright: {exc}") from exc
 
-    def _scroll_profile_page(self, page: object, max_posts: int) -> None:
+    def _scroll_profile_page(self, page: object, collected: dict, max_posts: int) -> None:
+        """Scroll until we've captured ``max_posts`` posts or the stream dries up.
+
+        Counts the posts harvested from network responses (see ``_fetch_profile_html``),
+        not the page HTML: scrolled-in posts never re-appear as embedded JSON, so an
+        HTML-based count would stay frozen at the first screen and we'd bail early.
+        """
         previous_count = 0
         stable_rounds = 0
 
         for _ in range(20):
-            post_count = len(self._find_post_nodes(BeautifulSoup(page.content(), "html.parser")))
+            post_count = len(collected)
             if post_count >= max_posts:
                 break
             if post_count <= previous_count:
@@ -121,13 +157,17 @@ class ThreadsParser(SourceParser):
             page.mouse.wheel(0, 2500)
             page.wait_for_timeout(1_000)
 
-    def _parse_profile(self, url: str, final_url: str, html: str) -> list[SourceContent]:
-        """Fan a profile out into one SourceContent per post embedded in the page.
+    def _parse_profile(
+        self, url: str, final_url: str, html: str, extra_nodes: list[dict] | None = None
+    ) -> list[SourceContent]:
+        """Fan a profile out into one SourceContent per post.
 
-        Only posts server-rendered into the initial HTML are visible (Threads
-        lazy-loads the rest), and we cap at `profile_max_posts` so a big profile
-        can't blow up cost/latency. A post with no readable text or image is
-        skipped rather than failing the whole import.
+        Posts come from two places, deduped by `code`: the ones embedded in the
+        final page HTML, plus `extra_nodes` harvested from GraphQL responses while
+        scrolling (the bulk of a long profile — see `_fetch_profile_html`). We cap
+        at `profile_max_posts` so a big profile can't blow up cost/latency, and a
+        post with no readable text or image is skipped rather than failing the
+        whole import.
         """
         soup = BeautifulSoup(html, "html.parser")
         handle = self._author_from_url(
@@ -135,7 +175,7 @@ class ThreadsParser(SourceParser):
         ) or self._author_from_url(url)
         suggested = f"@{handle} Threads food finds" if handle else "Threads food finds"
 
-        nodes = self._find_post_nodes(soup)
+        nodes = self._merge_nodes(self._find_post_nodes(soup), extra_nodes or [])
         if not nodes:
             raise ParseError(
                 "No public posts found on this Threads profile (it may be private "
@@ -184,18 +224,14 @@ class ThreadsParser(SourceParser):
         `caption`), but collects ALL of them for a profile fan-out instead of one.
         """
         found: dict[str, dict] = {}
+        self._collect_nodes_from_soup(soup, found)
+        return list(found.values())
 
-        def walk(value: object) -> None:
-            if isinstance(value, dict):
-                code = value.get("code")
-                if isinstance(code, str) and code and "caption" in value and code not in found:
-                    found[code] = value
-                for nested in value.values():
-                    walk(nested)
-            elif isinstance(value, list):
-                for item in value:
-                    walk(item)
+    def _collect_post_nodes_from_html(self, html: str, found: dict[str, dict]) -> None:
+        """Harvest post nodes from a raw HTML string into the shared `found` dict."""
+        self._collect_nodes_from_soup(BeautifulSoup(html, "html.parser"), found)
 
+    def _collect_nodes_from_soup(self, soup: BeautifulSoup, found: dict[str, dict]) -> None:
         for script in soup.find_all("script", type="application/json"):
             raw = script.string
             if not raw or '"code"' not in raw:
@@ -204,8 +240,33 @@ class ThreadsParser(SourceParser):
                 data = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            walk(data)
-        return list(found.values())
+            self._collect_post_nodes(data, found)
+
+    def _collect_post_nodes(self, value: object, found: dict[str, dict]) -> None:
+        """Recursively collect real post nodes (`code` + `caption`) into `found`, keyed by code.
+
+        Shared by the HTML scan and the live GraphQL-response capture, so both
+        feed the same deduped set.
+        """
+        if isinstance(value, dict):
+            code = value.get("code")
+            if isinstance(code, str) and code and "caption" in value and code not in found:
+                found[code] = value
+            for nested in value.values():
+                self._collect_post_nodes(nested, found)
+        elif isinstance(value, list):
+            for item in value:
+                self._collect_post_nodes(item, found)
+
+    def _merge_nodes(self, *node_lists: list[dict]) -> list[dict]:
+        """Combine post-node lists, deduped by `code`, preserving first-seen order."""
+        merged: dict[str, dict] = {}
+        for nodes in node_lists:
+            for node in nodes:
+                code = node.get("code")
+                if isinstance(code, str) and code and code not in merged:
+                    merged[code] = node
+        return list(merged.values())
 
     def _fetch_html(self, url: str) -> tuple[str, str]:
         try:
