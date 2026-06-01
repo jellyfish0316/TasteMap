@@ -1,4 +1,6 @@
+import { Ionicons } from "@expo/vector-icons";
 import type { Recommendation } from "@tastemap/types";
+import { colors } from "@tastemap/tokens";
 import { Linking, Pressable, Text, View } from "react-native";
 
 // The recurring unit, ported from the design prototype's VoiceBlock.
@@ -41,21 +43,26 @@ export default function PlaceCard({ rec }: { rec: Recommendation }) {
           {rec.dishes.length > 0 && (
             <View className="mt-2 flex-row flex-wrap gap-2">
               {rec.dishes.map((d, i) => (
-                <View key={i} className="rounded-pill border border-line bg-surface-2 px-2.5 py-1">
-                  <Text className="font-sans text-xs font-semibold text-ink-2">🍽 {d}</Text>
+                <View
+                  key={i}
+                  className="flex-row items-center gap-1 rounded-pill border border-line bg-surface-2 px-2.5 py-1"
+                >
+                  <Ionicons name="restaurant-outline" size={11} color={colors.ink[2]} />
+                  <Text className="font-sans text-xs font-semibold text-ink-2">{d}</Text>
                 </View>
               ))}
             </View>
           )}
           {rec.source_url != null && (
             <Pressable
-              className="mt-2"
+              className="mt-2 flex-row items-center gap-1"
               onPress={() => {
                 const url = rec.source_url;
                 if (url) void Linking.openURL(url);
               }}
             >
-              <Text className="font-sans text-xs font-semibold text-ink-3">🔗 來源</Text>
+              <Ionicons name="link-outline" size={13} color={colors.ink[3]} />
+              <Text className="font-sans text-xs font-semibold text-ink-3">來源</Text>
             </Pressable>
           )}
         </View>
@@ -72,9 +79,12 @@ export default function PlaceCard({ rec }: { rec: Recommendation }) {
       {hasUserVoice && (
         <View className="mt-3 rounded-sm border border-dashed border-accent bg-accent-wash px-3 py-2.5">
           <View className="mb-1 flex-row items-center justify-between">
-            <Text className="font-sans text-[11px] font-extrabold uppercase tracking-wide text-accent-deep">
-              📝 你的筆記 · Your note
-            </Text>
+            <View className="flex-row items-center gap-1">
+              <Ionicons name="create-outline" size={12} color={colors.accent.deep} />
+              <Text className="font-sans text-[11px] font-extrabold uppercase tracking-wide text-accent-deep">
+                你的筆記 · Your note
+              </Text>
+            </View>
             {rec.status && <StatusChip status={rec.status} />}
           </View>
           {rec.note && <Text className="font-sans text-sm leading-5 text-ink">{rec.note}</Text>}

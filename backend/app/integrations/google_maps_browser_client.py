@@ -23,6 +23,47 @@ class RenderedList:
     places: list[RenderedPlace]
 
 
+@dataclass(frozen=True)
+class RenderedTarget:
+    url: str
+    title: str | None
+
+
+def resolve_rendered_url(url: str) -> RenderedTarget:
+    """Open a Google Maps deep link in a browser and return where it lands.
+
+    Newer ``maps.app.goo.gl`` share links serve a JS "DurableDeepLink"
+    interstitial (no HTTP redirect, no place name in the static HTML); only a
+    real browser resolves them to the underlying ``/maps/place/...`` URL.
+    """
+    try:
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise ParseError(
+            "Google Maps link resolution needs Playwright. Install it with "
+            "`pip install -e '.[dev]'` and `python -m playwright install chromium`."
+        ) from exc
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(locale="zh-TW")
+            page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            try:
+                page.wait_for_url("**/maps/**", timeout=20_000)
+            except PlaywrightTimeoutError:
+                pass
+            final_url = page.url
+            title = _safe_title(page)
+            browser.close()
+            return RenderedTarget(url=final_url, title=title)
+    except ParseError:
+        raise
+    except Exception as exc:
+        raise ParseError(f"Could not resolve Google Maps link with Playwright: {exc}") from exc
+
+
 def parse_rendered_list_url(url: str, *, max_scrolls: int = 10) -> RenderedList:
     """Open a public Google Maps list URL and collect rendered place rows."""
     try:

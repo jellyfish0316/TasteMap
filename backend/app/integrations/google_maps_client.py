@@ -25,6 +25,15 @@ _MAPS_URL_RE = re.compile(
     r"[^\s`\"'<>]*",
     re.IGNORECASE,
 )
+# Google drops bot-like connections (no/default UA) on share links, surfacing as
+# "Server disconnected without sending a response". Send a real browser UA.
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+}
 
 
 @dataclass(frozen=True)
@@ -71,6 +80,16 @@ def parse_single_place_url(url: str) -> GoogleMapsPlace:
     if not name:
         page_html = _fetch_page(resolved_url)
         name = _place_name_from_html(page_html)
+    if not name:
+        # Newer maps.app.goo.gl links are JS "DurableDeepLink" interstitials with
+        # no name in the static HTML — let a browser resolve the real maps URL.
+        from app.integrations.google_maps_browser_client import resolve_rendered_url
+
+        target = resolve_rendered_url(url)
+        if is_google_maps_list_url(target.url):
+            raise ParseError("Google Maps list import is not implemented yet; use a single place URL.")
+        resolved_url = target.url
+        name = _place_name_from_url(target.url) or _clean_title(target.title or "")
     if not name:
         raise ParseError("Could not find a Google Maps place name from this URL.")
     return GoogleMapsPlace(name=name, source_url=url, resolved_url=resolved_url)
@@ -158,7 +177,7 @@ def _resolve_url(url: str) -> tuple[str, str | None]:
         return url, None
 
     try:
-        response = httpx.get(url, follow_redirects=True, timeout=15)
+        response = httpx.get(url, follow_redirects=True, timeout=15, headers=_BROWSER_HEADERS)
         response.raise_for_status()
     except httpx.HTTPError as exc:
         raise ParseError(f"Could not resolve Google Maps short link: {exc}") from exc
@@ -229,7 +248,7 @@ def _extract_place_urls_from_html(html: str) -> list[str]:
 
 def _fetch_page(url: str) -> str:
     try:
-        response = httpx.get(url, follow_redirects=True, timeout=15)
+        response = httpx.get(url, follow_redirects=True, timeout=15, headers=_BROWSER_HEADERS)
         response.raise_for_status()
     except httpx.HTTPError as exc:
         raise ParseError(f"Could not fetch Google Maps page: {exc}") from exc
