@@ -2,6 +2,7 @@
 
 Import the singleton `settings` everywhere; do not read os.environ directly.
 """
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -10,9 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # App
     app_env: str = "development"
@@ -34,10 +33,22 @@ class Settings(BaseSettings):
     #: DEV/TEST ONLY. Route every import to a built-in fake parser with canned data
     #: and synthesize place matches — no scraping, no API keys. Never enable in prod.
     fake_imports: bool = False
+    #: Profile/channel fan-out cap: max posts a single profile import will fetch +
+    #: extract. Each post is one LLM call, so this bounds cost/latency — especially
+    #: under CELERY_TASK_ALWAYS_EAGER (the whole loop runs inside the request).
+    profile_max_posts: int = 25
+    #: Comment fan-out cap for "求推薦" (asking-for-recs) posts: when a single post
+    #: is a request rather than a recommendation, we crawl its replies for the
+    #: recommended places. This bounds how many replies we harvest + feed the LLM.
+    reply_max_comments: int = 30
 
     # Shared external services
+    #: Which LLM backend the shared extractor uses: "anthropic" or "openai".
+    llm_provider: str = "anthropic"
     anthropic_api_key: str | None = None
     llm_model: str = "claude-sonnet-4-6"
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
     google_places_api_key: str | None = None
 
     # Per-platform credentials (optional; each owner fills their own)

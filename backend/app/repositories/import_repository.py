@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.import_candidate import ImportCandidate, MatchStatus
@@ -22,6 +22,32 @@ def create_job(db: Session, *, url: str, user_id: uuid.UUID | None = None,
 
 def get_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
     return db.get(ImportJob, job_id)
+
+
+def list_jobs(
+    db: Session, *, user_id: uuid.UUID, limit: int = 50
+) -> list[tuple[ImportJob, int]]:
+    """A user's recent import jobs, newest first, each with its candidate count.
+
+    The count is rolled up in the same query (outer join + group by) so the
+    jobs-list screen can show "found N places" without an extra round trip per job.
+    """
+    candidate_count = func.count(ImportCandidate.id)
+    rows = db.execute(
+        select(ImportJob, candidate_count)
+        .outerjoin(ImportCandidate, ImportCandidate.import_job_id == ImportJob.id)
+        .where(ImportJob.user_id == user_id)
+        .group_by(ImportJob.id)
+        .order_by(ImportJob.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [(job, count) for job, count in rows]
+
+
+def delete_job(db: Session, job: ImportJob) -> None:
+    """Delete a job and (via cascade) its candidates."""
+    db.delete(job)
+    db.flush()
 
 
 def mark_running(db: Session, job: ImportJob) -> ImportJob:

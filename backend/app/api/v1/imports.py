@@ -45,10 +45,36 @@ async def preview_import(payload: ImportRequest) -> ImportPreviewResponse:
 
 
 @router.post("", response_model=ImportJobResponse, status_code=status.HTTP_202_ACCEPTED)
-def create_import(payload: ImportRequest, db: Session = Depends(get_db)) -> ImportJobResponse:
+def create_import(
+    payload: ImportRequest,
+    db: Session = Depends(get_db),
+    user_id: uuid.UUID = Depends(get_current_user_id),
+) -> ImportJobResponse:
     """Submit a URL for async import. Returns the pending job to poll."""
-    job = import_service.enqueue(db, payload.url)
+    job = import_service.enqueue(db, payload.url, user_id=user_id)
     return ImportJobResponse.model_validate(job)
+
+
+@router.get("", response_model=list[ImportJobResponse])
+def list_imports(
+    db: Session = Depends(get_db),
+    user_id: uuid.UUID = Depends(get_current_user_id),
+) -> list[ImportJobResponse]:
+    """The current user's recent import jobs (newest first) for the jobs-list screen."""
+    return [
+        ImportJobResponse.model_validate(job).model_copy(update={"candidate_count": count})
+        for job, count in import_service.list_jobs(db, user_id)
+    ]
+
+
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_import(
+    job_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user_id: uuid.UUID = Depends(get_current_user_id),
+) -> None:
+    """Discard an import job (and its candidates) when the result isn't wanted."""
+    import_service.delete_job(db, job_id, user_id)
 
 
 @router.get("/{job_id}", response_model=ImportJobResponse)
