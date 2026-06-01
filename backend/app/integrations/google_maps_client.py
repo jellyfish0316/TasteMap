@@ -117,6 +117,23 @@ def parse_public_list_url(url: str) -> GoogleMapsList:
         places.append(place)
 
     if not places:
+        from app.integrations.google_maps_browser_client import parse_rendered_list_url
+
+        rendered_list = parse_rendered_list_url(resolved_url)
+        title = title or rendered_list.title
+        for rendered_place in rendered_list.places:
+            if rendered_place.name in seen_names:
+                continue
+            seen_names.add(rendered_place.name)
+            places.append(
+                GoogleMapsPlace(
+                    name=rendered_place.name,
+                    source_url=rendered_place.url or url,
+                    resolved_url=rendered_place.url or resolved_url,
+                )
+            )
+
+    if not places:
         raise ParseError("Could not find visible places in this Google Maps list URL.")
     return GoogleMapsList(title=title, source_url=url, resolved_url=resolved_url, places=places)
 
