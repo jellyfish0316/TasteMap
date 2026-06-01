@@ -1,4 +1,21 @@
-"""Instagram parser — OWNER: <instagram engineer>."""
+"""Instagram parser — OWNER: <instagram engineer>.
+
+Supports: Profile URL, Post URL, Reel URL. (MVP: public content only — no stories,
+no private accounts, no comments.)
+Your job: turn the URL into a SourceContent. The shared LLM step does extraction.
+
+What to fill in `fetch()`:
+  - post:    caption + creator handle (oEmbed gives embed HTML + basic metadata);
+             add image_urls so the LLM step can OCR text baked into images.
+  - reel:    caption + hashtags + on-screen text (OCR of frames) into `text`/
+             `image_urls`; audio transcript optional.
+  - profile: scrape the public post list, fetch each post/reel, merge results.
+             Set suggested_collection_name to e.g. "@<handle> 推薦地圖".
+
+Reference: Instagram oEmbed for single-post preview/metadata; a scraper for the
+public profile feed. Caption text is often the richest signal.
+"""
+
 from __future__ import annotations
 
 import re
