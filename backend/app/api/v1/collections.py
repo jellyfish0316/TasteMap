@@ -19,7 +19,7 @@ from app.schemas.collection import (
     CollectionResponse,
     CollectionUpdateRequest,
 )
-from app.schemas.recommendation import RecommendationResponse, RecommendationUpdateRequest
+from app.schemas.recommendation import RecOwner, RecommendationResponse, RecommendationUpdateRequest
 from app.services import collection_service
 
 router = APIRouter(prefix="/collections", tags=["collections"])
@@ -53,9 +53,15 @@ def get_collection(
     user_id: uuid.UUID = Depends(get_current_user_id),
 ) -> CollectionDetailResponse:
     collection, recs = collection_service.get_detail(db, collection_id, user_id)
+    recs_out: list[RecommendationResponse] = []
+    for r in recs:
+        resp = RecommendationResponse.model_validate(r)
+        if r.user_id != user_id:  # a followee's card — attribute it, don't claim it as yours
+            resp.owner = RecOwner.model_validate(r.user)
+        recs_out.append(resp)
     return CollectionDetailResponse(
         **CollectionResponse.model_validate(collection).model_dump(),
-        recommendations=[RecommendationResponse.model_validate(r) for r in recs],
+        recommendations=recs_out,
     )
 
 
