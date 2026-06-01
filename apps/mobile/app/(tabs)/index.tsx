@@ -1,15 +1,15 @@
-import { collectionApi } from "@tastemap/api-client";
+import { collectionApi, socialApi } from "@tastemap/api-client";
 import { colors } from "@tastemap/tokens";
-import type { Collection, PlaceSummary } from "@tastemap/types";
+import type { Collection, FeedItem, PlaceSummary } from "@tastemap/types";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Modal, Pressable, Text, View } from "react-native";
+import { FlatList, Modal, Platform, Pressable, Text, View } from "react-native";
 import MapView, { Marker, PROVIDER_DEFAULT } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { CollectionDetailModal, CollectionRow } from "@/components/CollectionDetailView";
 import { PlaceDetailSheet } from "@/components/PlaceDetailSheet";
 import { PlaceSearchModal } from "@/components/PlaceSearchModal";
-import { EmptyState, IconButton } from "@/components/mobileUi";
+import { Avatar, EmptyState, IconButton } from "@/components/mobileUi";
 import { useAuthStore } from "@/stores/authStore";
 import { useImportStore } from "@/stores/importStore";
 import { useMapStore } from "@/stores/mapStore";
@@ -42,8 +42,15 @@ export default function MapScreen() {
   const [filter, setFilter] = useState<"all" | "mine" | "following">("all");
   const [selected, setSelected] = useState<PlaceSummary | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
+  const [feed, setFeed] = useState<FeedItem[]>([]);
   const [collectionsOpen, setCollectionsOpen] = useState(false);
-  const [collectionDetailId, setCollectionDetailId] = useState<string | null>(null);
+  const [collectionDetail, setCollectionDetail] = useState<{ id: string; editable: boolean } | null>(
+    null,
+  );
+  // Opening the detail sheet has to wait for the collections sheet to finish
+  // dismissing — presenting a pageSheet while another is mid-dismiss drops the
+  // present on iOS (same hazard as closeAfterManage in CollectionDetailView).
+  const pendingDetail = useRef<{ id: string; editable: boolean } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const openImport = useImportStore((s) => s.openModal);
 
@@ -51,6 +58,7 @@ export default function MapScreen() {
     if (!ready || !token) return;
     void fetchMap();
     void collectionApi.list().then(setCollections).catch(() => setCollections([]));
+    void socialApi.feed().then(setFeed).catch(() => setFeed([]));
   }
 
   useEffect(() => {
@@ -206,22 +214,38 @@ export default function MapScreen() {
       <CollectionsModal
         visible={collectionsOpen}
         collections={collections}
+        feed={feed}
         onClose={() => setCollectionsOpen(false)}
+        onDismiss={() => {
+          // Collections sheet finished dismissing — now it's safe to present
+          // whatever the user tapped (a list detail, or the import flow).
+          if (pendingDetail.current) {
+            setCollectionDetail(pendingDetail.current);
+            pendingDetail.current = null;
+          }
+        }}
         onOpenImport={() => {
           setCollectionsOpen(false);
           openImport();
         }}
-        onOpenList={(id) => {
+        onOpenList={(id, editable) => {
           setCollectionsOpen(false);
-          setCollectionDetailId(id);
+          // iOS drops a pageSheet presented during another's dismiss, so defer
+          // until onDismiss fires. Android has no such race (and no onDismiss).
+          if (Platform.OS === "ios") {
+            pendingDetail.current = { id, editable };
+          } else {
+            setCollectionDetail({ id, editable });
+          }
         }}
       />
       <CollectionDetailModal
-        collectionId={collectionDetailId}
-        onClose={() => setCollectionDetailId(null)}
+        collectionId={collectionDetail?.id ?? null}
+        editable={collectionDetail?.editable ?? true}
+        onClose={() => setCollectionDetail(null)}
         onChanged={() => void refresh()}
         onOpenPlace={(id) => {
-          setCollectionDetailId(null);
+          setCollectionDetail(null);
           setSelected({ id } as PlaceSummary);
         }}
       />
@@ -229,21 +253,57 @@ export default function MapScreen() {
   );
 }
 
+function SectionLabel({ zh, en }: { zh: string; en: string }) {
+  return (
+    <Text className="mb-2 font-sans text-xs font-extrabold uppercase tracking-wide text-ink-3">
+      {zh} · {en}
+    </Text>
+  );
+}
+
+function FollowingRow({ item, onPress }: { item: FeedItem; onPress: () => void }) {
+  const ownerLabel = item.owner.display_name || item.owner.username;
+  return (
+    <Pressable onPress={onPress} className="rounded-md bg-surface p-4 shadow-sh-1">
+      <View className="flex-row items-center gap-3">
+        <Avatar label={ownerLabel} size={36} />
+        <View className="flex-1">
+          <Text className="font-sans text-base font-extrabold text-ink" numberOfLines={1}>
+            {item.collection.name}
+          </Text>
+          <Text className="mt-0.5 font-sans text-sm text-ink-3" numberOfLines={1}>
+            by @{item.owner.username}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 function CollectionsModal({
   visible,
   collections,
+  feed,
   onClose,
+  onDismiss,
   onOpenImport,
   onOpenList,
 }: {
   visible: boolean;
   collections: Collection[];
+  feed: FeedItem[];
   onClose: () => void;
+  onDismiss: () => void;
   onOpenImport: () => void;
-  onOpenList: (id: string) => void;
+  onOpenList: (id: string, editable: boolean) => void;
 }) {
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onDismiss={onDismiss}
+    >
       <SafeAreaView className="flex-1 bg-bg">
         <View className="flex-row items-center justify-between px-4 pb-3 pt-2">
           <View>
@@ -258,24 +318,41 @@ function CollectionsModal({
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 40 }}
           ListHeaderComponent={
-            <Pressable
-              onPress={onOpenImport}
-              className="mb-2 rounded-md border border-accent bg-accent-wash p-4"
-            >
-              <Text className="font-sans text-base font-extrabold text-accent-ink">
-                從連結匯入推薦
-              </Text>
-              <Text className="mt-1 font-sans text-sm leading-5 text-ink-3">
-                貼上社群或地圖連結，自動建立地點卡片。
-              </Text>
-            </Pressable>
+            <View>
+              <Pressable
+                onPress={onOpenImport}
+                className="mb-4 rounded-md border border-accent bg-accent-wash p-4"
+              >
+                <Text className="font-sans text-base font-extrabold text-accent-ink">
+                  從連結匯入推薦
+                </Text>
+                <Text className="mt-1 font-sans text-sm leading-5 text-ink-3">
+                  貼上社群或地圖連結，自動建立地點卡片。
+                </Text>
+              </Pressable>
+              <SectionLabel zh="我的清單" en="MY COLLECTIONS" />
+            </View>
           }
           ListEmptyComponent={
             <EmptyState title="還沒有清單" body="先匯入連結，或用搜尋手動新增一家店。" />
           }
           renderItem={({ item }) => (
-            <CollectionRow collection={item} onPress={() => onOpenList(item.id)} />
+            <CollectionRow collection={item} onPress={() => onOpenList(item.id, true)} />
           )}
+          ListFooterComponent={
+            feed.length > 0 ? (
+              <View className="mt-6 gap-[10px]">
+                <SectionLabel zh="追蹤中" en="FOLLOWING" />
+                {feed.map((item) => (
+                  <FollowingRow
+                    key={item.collection.id}
+                    item={item}
+                    onPress={() => onOpenList(item.collection.id, false)}
+                  />
+                ))}
+              </View>
+            ) : null
+          }
         />
       </SafeAreaView>
     </Modal>
