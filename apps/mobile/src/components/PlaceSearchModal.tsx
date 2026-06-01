@@ -21,12 +21,16 @@ export function PlaceSearchModal({
   visible,
   collections,
   initialCollectionId,
+  initialPlace,
   onClose,
   onSaved,
 }: {
   visible: boolean;
   collections: Collection[];
   initialCollectionId?: string | null;
+  // When set, the modal opens with this place already chosen (e.g. picked from the
+  // map search), so it skips straight to "save to a list" with no search step.
+  initialPlace?: PlaceCandidate | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -46,13 +50,13 @@ export function PlaceSearchModal({
     if (!visible) return;
     setQuery("");
     setResults([]);
-    setSelected(null);
+    setSelected(initialPlace ?? null);
     setCollectionId(initialCollectionId ?? collections[0]?.id ?? null);
     setNewListName("");
     setNewListPublic(false);
     setNote("");
     setError(null);
-  }, [collections, initialCollectionId, visible]);
+  }, [collections, initialCollectionId, initialPlace, visible]);
 
   useEffect(() => {
     const term = query.trim();
@@ -120,12 +124,14 @@ export function PlaceSearchModal({
           contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 40 }}
           ListHeaderComponent={
             <View className="gap-3">
-              <Field
-                value={query}
-                onChangeText={setQuery}
-                autoCapitalize="none"
-                placeholder="店名、地址或關鍵字"
-              />
+              {!initialPlace && (
+                <Field
+                  value={query}
+                  onChangeText={setQuery}
+                  autoCapitalize="none"
+                  placeholder="店名、地址或關鍵字"
+                />
+              )}
 
               {selected && (
                 <View className="rounded-md bg-surface p-4 shadow-sh-1">
@@ -140,9 +146,11 @@ export function PlaceSearchModal({
                         </Text>
                       )}
                     </View>
-                    <Pressable onPress={() => setSelected(null)}>
-                      <Text className="font-sans text-sm font-bold text-accent-deep">重選</Text>
-                    </Pressable>
+                    {!initialPlace && (
+                      <Pressable onPress={() => setSelected(null)}>
+                        <Text className="font-sans text-sm font-bold text-accent-deep">重選</Text>
+                      </Pressable>
+                    )}
                   </View>
                   <View className="mt-3 flex-row gap-2">
                     {selected.rating != null && <Badge tone="ok">★ {selected.rating}</Badge>}
