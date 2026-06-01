@@ -25,7 +25,13 @@ from __future__ import annotations
 import re
 
 from app.core.errors import ParseError
-from app.integrations.base import ContentSegment, ExtractedPlace, SourceContent, SourceParser
+from app.integrations.base import (
+    ContentSegment,
+    ExtractedPlace,
+    SourceContent,
+    SourceParser,
+)
+from app.integrations.google_maps_client import parse_single_place_url
 
 
 class GoogleMapsParser(SourceParser):
@@ -48,8 +54,25 @@ class GoogleMapsParser(SourceParser):
         # place -> [one SourceContent with a single segment (the place name)]
         # list  -> [one SourceContent with one segment PER place on the list]
         #          (no LLM here, so one content with many segments is fine)
-        # TODO(google maps owner): implement.
-        raise ParseError("GoogleMapsParser.fetch not implemented yet")
+        source_type = self.detect_source_type(url)
+        if source_type == "list":
+            raise ParseError(
+                "Google Maps list import is not implemented yet; use a single place URL."
+            )
+
+        place = parse_single_place_url(url)
+        return [
+            SourceContent(
+                platform=self.platform,
+                source_url=place.source_url,
+                source_type="place",
+                title=place.name,
+                text=place.name,
+                segments=[ContentSegment(text=place.name, source_url=place.resolved_url)],
+                suggested_collection_name=place.name,
+                raw={"resolved_url": place.resolved_url},
+            )
+        ]
 
     def extract(self, content: SourceContent) -> list[ExtractedPlace]:
         """Deterministic mapping — each fetched place becomes one ExtractedPlace."""
