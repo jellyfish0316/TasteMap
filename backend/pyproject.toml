@@ -31,6 +31,10 @@ dependencies = [
     # parsing helpers the platform owners may use
     "beautifulsoup4>=4.12",
     "youtube-transcript-api>=0.6",
+    "yt-dlp>=2025.1.15",
+    "pillow>=10.0",
+    "pytesseract>=0.3.13",
+    "faster-whisper>=1.1.0",
 ]
 
 [project.optional-dependencies]
