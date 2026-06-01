@@ -5,7 +5,9 @@ import { Linking, Pressable, Text, View } from "react-native";
 // Expresses the "two voices": the creator's voice (imported source) on top,
 // then the user's own note/status in a distinct dashed-amber panel below.
 export default function PlaceCard({ rec }: { rec: Recommendation }) {
-  const hasCreator = !!(rec.author || rec.summary || rec.platform);
+  // `owner` is set only when the card isn't yours (a followee's list) — in that
+  // case attribute it to them rather than falling through to "Added by you".
+  const hasCreator = !!(rec.author || rec.summary || rec.platform || rec.owner);
   const hasUserVoice = !!(rec.note || rec.status);
 
   return (
@@ -22,7 +24,7 @@ export default function PlaceCard({ rec }: { rec: Recommendation }) {
             )}
             {rec.owner && (
               <Text className="font-sans text-xs font-bold text-accent-ink">
-                · @{rec.owner.username} 收藏
+                {rec.author ? "· " : ""}@{rec.owner.username} 收藏
               </Text>
             )}
           </View>
