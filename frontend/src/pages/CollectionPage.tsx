@@ -74,9 +74,13 @@ export default function CollectionPage() {
               )}
               {rec.summary && <p className="text-sm italic text-neutral-600">“{rec.summary}”</p>}
               {rec.note && <p className="mt-1 text-sm text-neutral-700">📝 {rec.note}</p>}
-              {(rec.author || isOwner) && (
+              {(rec.author || rec.owner || isOwner) && (
                 <p className="mt-1 text-xs text-neutral-400">
-                  {rec.author ? `@${rec.author}${rec.platform ? ` · ${rec.platform}` : ""}` : "added by you"}
+                  {rec.author
+                    ? `@${rec.author}${rec.platform ? ` · ${rec.platform}` : ""}`
+                    : rec.owner
+                      ? `saved by ${rec.owner.display_name || `@${rec.owner.username}`}`
+                      : "added by you"}
                 </p>
               )}
             </div>

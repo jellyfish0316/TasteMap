@@ -5,6 +5,7 @@ import { FlatList, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { CollectionDetailModal, CollectionRow } from "@/components/CollectionDetailView";
+import { PlaceDetailSheet } from "@/components/PlaceDetailSheet";
 import { PlaceSearchModal } from "@/components/PlaceSearchModal";
 import { Avatar, EmptyState, IconButton, PrimaryButton } from "@/components/mobileUi";
 import { useAuthStore } from "@/stores/authStore";
@@ -13,6 +14,7 @@ export default function ProfileScreen() {
   const { ready, token, user, logout } = useAuthStore();
   const [collections, setCollections] = useState<Collection[]>([]);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [placeId, setPlaceId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
 
   async function refresh() {
@@ -76,7 +78,9 @@ export default function ProfileScreen() {
         collectionId={detailId}
         onClose={() => setDetailId(null)}
         onChanged={() => void refresh()}
+        onOpenPlace={(id) => setPlaceId(id)}
       />
+      <PlaceDetailSheet placeId={placeId} onClose={() => setPlaceId(null)} />
       <PlaceSearchModal
         visible={addOpen}
         collections={collections}
