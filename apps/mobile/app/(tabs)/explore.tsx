@@ -5,6 +5,7 @@ import { FlatList, Modal, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { CollectionDetailModal, CollectionRow } from "@/components/CollectionDetailView";
+import { PlaceDetailSheet } from "@/components/PlaceDetailSheet";
 import { Avatar, EmptyState, Field, IconButton, ScreenHeader } from "@/components/mobileUi";
 import { useAuthStore } from "@/stores/authStore";
 
@@ -14,6 +15,7 @@ export default function ExploreScreen() {
   const [results, setResults] = useState<UserPublic[]>([]);
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [collectionId, setCollectionId] = useState<string | null>(null);
+  const [placeId, setPlaceId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -92,7 +94,9 @@ export default function ExploreScreen() {
         collectionId={collectionId}
         onClose={() => setCollectionId(null)}
         editable={false}
+        onOpenPlace={(id) => setPlaceId(id)}
       />
+      <PlaceDetailSheet placeId={placeId} onClose={() => setPlaceId(null)} />
       <UserProfileModal
         userId={profileId}
         onClose={() => setProfileId(null)}

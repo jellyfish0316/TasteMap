@@ -10,11 +10,11 @@ import { Badge, EmptyState, IconButton, PrimaryButton } from "@/components/mobil
 export function PlaceDetailSheet({
   placeId,
   onClose,
-  onAdd,
+  onDismiss,
 }: {
   placeId: string | null;
   onClose: () => void;
-  onAdd?: () => void;
+  onDismiss?: () => void;
 }) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [recs, setRecs] = useState<Recommendation[]>([]);
@@ -37,7 +37,7 @@ export function PlaceDetailSheet({
   }, [placeId]);
 
   return (
-    <Modal visible={!!placeId} animationType="slide" transparent>
+    <Modal visible={!!placeId} animationType="slide" transparent onDismiss={onDismiss}>
       <View className="flex-1 justify-end bg-black/20">
         <SafeAreaView edges={["bottom"]} className="max-h-[82%] rounded-t-xl bg-bg">
           <View className="flex-row items-start justify-between gap-3 border-b border-line px-4 py-4">
@@ -67,23 +67,16 @@ export function PlaceDetailSheet({
               <EmptyState title="還沒有你的筆記" body="把這家店加入清單，就會出現在你的地圖。" />
             )}
 
-            <View className="flex-row gap-3">
-              {place?.google_maps_uri && (
-                <View className="flex-1">
-                  <PrimaryButton
-                    label="Google 地圖"
-                    tone="neutral"
-                    onPress={() => {
-                      const url = place.google_maps_uri;
-                      if (url) void Linking.openURL(url);
-                    }}
-                  />
-                </View>
-              )}
-              <View className="flex-1">
-                <PrimaryButton label="加入清單" onPress={() => onAdd?.()} />
-              </View>
-            </View>
+            {place?.google_maps_uri && (
+              <PrimaryButton
+                label="Google 地圖"
+                tone="accent"
+                onPress={() => {
+                  const url = place.google_maps_uri;
+                  if (url) void Linking.openURL(url);
+                }}
+              />
+            )}
           </View>
 
           <Pressable onPress={onClose} className="items-center pb-2">
