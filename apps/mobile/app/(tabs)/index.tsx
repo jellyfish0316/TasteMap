@@ -55,6 +55,7 @@ export default function MapScreen() {
   // dismissing — presenting a pageSheet while another is mid-dismiss drops the
   // present on iOS (same hazard as closeAfterManage in CollectionDetailView).
   const pendingDetail = useRef<{ id: string; editable: boolean } | null>(null);
+  const pendingImport = useRef(false);
   // Tapping a place inside a collection drops the list sheet down to reveal the
   // map (flown to the pin) and shows the place sheet. On iOS we can't present the
   // place sheet until the list sheet finishes dismissing (present-during-dismiss
@@ -353,10 +354,20 @@ export default function MapScreen() {
             setCollectionDetail(pendingDetail.current);
             pendingDetail.current = null;
           }
+          if (pendingImport.current) {
+            pendingImport.current = false;
+            openImport();
+          }
         }}
         onOpenImport={() => {
           setCollectionsOpen(false);
-          openImport();
+          // Same iOS pageSheet race as onOpenList: presenting the import flow
+          // while this sheet is still dismissing drops it. Defer to onDismiss.
+          if (Platform.OS === "ios") {
+            pendingImport.current = true;
+          } else {
+            openImport();
+          }
         }}
         onOpenList={(id, editable) => {
           setCollectionsOpen(false);
