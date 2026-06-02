@@ -273,8 +273,15 @@ class XParser(SourceParser):
             response.raise_for_status()
             data = response.json()
 
+            # X oEmbed has NO "text" field — the tweet body lives inside the
+            # "html" blockquote. Extract the <p> text, keeping <br> as newlines.
+            text = self._extract_text_from_oembed_html(data.get("html", ""))
+            if not text:
+                # Empty body -> treat as a miss so the Nitter fallback runs.
+                return None
+
             return {
-                "text": data.get("text", ""),
+                "text": text,
                 "author_name": data.get("author_name", "Unknown"),
                 "author_url": data.get("author_url", ""),
                 "url": data.get("url", url),
@@ -282,6 +289,22 @@ class XParser(SourceParser):
         except Exception as e:
             print(f"⚠️ oEmbed 失敗: {e}")
             return None
+
+    def _extract_text_from_oembed_html(self, html: str) -> str:
+        """Pull the tweet body out of the oEmbed html blockquote.
+
+        The text sits in the first <p>; <br> tags are the original line breaks,
+        so convert them to newlines before reading the text.
+        """
+        if not html:
+            return ""
+        soup = BeautifulSoup(html, "html.parser")
+        p = soup.find("p")
+        if not p:
+            return ""
+        for br in p.find_all("br"):
+            br.replace_with("\n")
+        return p.get_text().strip()
 
     def _fetch_tweet_via_nitter(self, url: str) -> Optional[dict]:
         """使用指定的 Nitter 鏡像站輪詢爬取單條推文"""
