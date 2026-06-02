@@ -32,7 +32,8 @@ export function IconButton({
   disabled,
 }: {
   label: string;
-  icon: string;
+  // A plain glyph (rendered in the brand font) or a node like an Ionicons icon.
+  icon: string | ReactNode;
   onPress: () => void;
   variant?: "surface" | "accent" | "danger";
   disabled?: boolean;
@@ -51,7 +52,11 @@ export function IconButton({
       className={`h-11 min-w-11 items-center justify-center rounded-pill px-4 shadow-sh-1 ${bg}`}
       style={{ opacity: disabled ? 0.55 : 1 }}
     >
-      <Text className={`font-sans text-base font-extrabold ${fg}`}>{icon}</Text>
+      {typeof icon === "string" ? (
+        <Text className={`font-sans text-base font-extrabold ${fg}`}>{icon}</Text>
+      ) : (
+        icon
+      )}
     </Pressable>
   );
 }

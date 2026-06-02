@@ -1,4 +1,6 @@
+import { Ionicons } from "@expo/vector-icons";
 import { collectionApi } from "@tastemap/api-client";
+import { colors } from "@tastemap/tokens";
 import type { Collection, ImportCandidate, ImportJob, PlaceCandidate } from "@tastemap/types";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, Switch, Text, View } from "react-native";
@@ -283,7 +285,7 @@ function ReviewView() {
         </View>
         <IconButton
           label="刪除"
-          icon="🗑"
+          icon={<Ionicons name="trash-outline" size={20} color={colors.danger.DEFAULT} />}
           variant="danger"
           onPress={() =>
             activeJobId && confirmDelete(() => void deleteJob(activeJobId))
