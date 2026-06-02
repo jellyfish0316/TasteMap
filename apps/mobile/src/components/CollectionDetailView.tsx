@@ -43,12 +43,14 @@ export function CollectionDetailModal({
   onClose,
   onOpenPlace,
   onChanged,
+  onDismiss,
   editable = true,
 }: {
   collectionId: string | null;
   onClose: () => void;
   onOpenPlace?: (placeId: string) => void;
   onChanged?: () => void;
+  onDismiss?: () => void;
   editable?: boolean;
 }) {
   const [detail, setDetail] = useState<CollectionDetail | null>(null);
@@ -84,7 +86,12 @@ export function CollectionDetailModal({
   }, [collectionId]);
 
   return (
-    <Modal visible={!!collectionId} animationType="slide" presentationStyle="pageSheet">
+    <Modal
+      visible={!!collectionId}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onDismiss={onDismiss}
+    >
       <SafeAreaView className="flex-1 bg-bg">
         <View className="flex-row items-center justify-between px-4 pb-3 pt-2">
           <View className="flex-1 pr-3">
