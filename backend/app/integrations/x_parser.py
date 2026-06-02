@@ -1,49 +1,32 @@
 from __future__ import annotations
-
-import re
-import json
+from dotenv import load_dotenv
+from pathlib import Path
 import os
+import re
+import time
 from typing import Optional
-from urllib.parse import urljoin
 
 import requests
-from bs4 import BeautifulSoup
 
+
+ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT / ".env.example")
 from app.core.errors import ParseError
-from app.integrations.base import ContentSegment, SourceContent, SourceParser
+from app.integrations.base import (
+    ContentSegment,
+    SourceContent,
+    SourceParser,
+)
 
 
 class XParser(SourceParser):
-    """
-    X / Twitter 推文解析器 (輕量無 API Token 穩定版)
-    
-    支援三種 URL 類型：
-    1. 單推文：https://x.com/user/status/123456
-    2. 執行緒：同上（自動檢測回覆）
-    3. 個人檔案：https://x.com/@user
-    
-    爬取優先順序：
-    1. oEmbed API（X 官方，無需認證，僅限單條主推文）
-    2. 指定 Nitter 鏡像輪詢（免費備用，支援推文、執行緒與個人檔案）
-    """
-
     platform = "x"
-    url_patterns = [r"(twitter\.com|x\.com)/"]
-    extraction_guidance = (
-        "推文通常較短，執行緒是排序清單。"
-        "每個推文返回一個 ContentSegment，"
-        "這樣 LLM 可以將每個餐廳歸因於正確的推文。"
-    )
 
-    # 依要求設定指定的活躍 Nitter 鏡像站點列表
-    NITTER_INSTANCES = [
-        "xcancel.com",
-        "nitter.poast.org"
+    url_patterns = [
+        r"(twitter\.com|x\.com)/"
     ]
 
-    # 食物相關關鍵字（完整保留）
     FOOD_KEYWORDS = {
-        # 基本食物詞彙
         "餐", "飯", "吃", "食", "美食", "餐廳", "店", "麵", "湯", "飲",
         "咖啡", "甜點", "蛋糕", "披薩", "漢堡", "拉麵", "壽司", "火鍋",
         "烤", "炒", "煮", "烘", "炸", "蒸", "醃", "醬", "辣", "甜",
@@ -85,346 +68,354 @@ class XParser(SourceParser):
         "🍰", "☕", "🍵", "🍶", "🍷", "🍸", "🍹",
     }
 
-    # User-Agent（基本的防爬阻擋偽裝）
-    HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
+    def __init__(self):
+        self.bearer_token = os.environ.get("X_BEARER_TOKEN")
 
-    # ========================================================================
-    # 公開方法
-    # ========================================================================
+        if not self.bearer_token:
+            raise ParseError("Missing X_BEARER_TOKEN")
+
+        # user_id -> latest tweet id
+        self._since_map: dict[str, str] = {}
+
+    @property
+    def _api_headers(self) -> dict:
+        return {
+            "Authorization": f"Bearer {self.bearer_token}",
+            "User-Agent": "TasteMapBackendParser",
+        }
+
+    # ==================================================
+    # Common Request Helper
+    # ==================================================
+    
+    
+    def _safe_get(self, url: str, params: dict | None = None, retry: int = 3):
+
+        if retry <= 0:
+            raise ParseError("Max retry reached")
+
+        response = requests.get(
+            url,
+            headers=self._api_headers,
+            params=params,
+            timeout=15,
+        )
+
+        if response.status_code == 429:
+            print("Rate limit reached. Sleep 15s...")
+            time.sleep(15)
+            return self._safe_get(url, params, retry - 1)
+
+        if response.status_code != 200:
+            raise ParseError(
+                f"X API Error {response.status_code}: {response.text}"
+            )
+
+        return response
+
+
+    # ==================================================
+    # Detect Source Type
+    # ==================================================
 
     @classmethod
     def detect_source_type(cls, url: str) -> str:
-        """判斷 URL 類型"""
         if re.search(r"/status/\d+", url):
             return "post"
+
         return "profile"
 
     def fetch(self, url: str) -> list[SourceContent]:
-        """根據 URL 類型抓取推文"""
         source_type = self.detect_source_type(url)
 
         if source_type == "post":
-            return self._fetch_post_or_thread(url)
-        else:
-            return self._fetch_profile(url)
+            return self._fetch_post(url)
 
-    # ========================================================================
-    # 推文/執行緒抓取
-    # ========================================================================
+        return self._fetch_profile(url)
 
-    def _fetch_post_or_thread(self, url: str) -> list[SourceContent]:
-        """抓取單一推文或執行緒"""
-        try:
-            normalized_url = url.replace("twitter.com", "x.com")
+    # ==================================================
+    # Tweet
+    # ==================================================
 
-            tweet_id = self._extract_tweet_id(normalized_url)
-            if not tweet_id:
-                raise ParseError("無效的推文 URL 格式")
+    def _fetch_post(self, url: str) -> list[SourceContent]:
+        tweet_id = self._extract_tweet_id(url)
 
-            # 透過精簡後的 Fallback 機制獲取主推文
-            main_tweet = self._fetch_tweet_with_fallback(normalized_url, tweet_id)
-            if not main_tweet:
-                raise ParseError("無法獲取推文內容（oEmbed 與指定的 Nitter 鏡像站均失敗）")
+        if not tweet_id:
+            raise ParseError("Invalid tweet URL")
 
-            author = self._extract_username(normalized_url) or main_tweet.get("author_name", "Unknown")
-            main_text = main_tweet.get("text", "")
+        api_url = f"https://api.twitter.com/2/tweets/{tweet_id}"
 
-            # 透過指定的 Nitter 列表爬取同作者的回覆串（避免原 X 頁面阻擋）
-            reply_tweets = self._fetch_thread_replies(tweet_id, author)
+        params = {
+            "tweet.fields":
+                "text,author_id,conversation_id,created_at,"
+                "attachments",
 
-            segments = []
-            all_texts = [main_text]
+            "expansions":
+                "author_id,attachments.media_keys",
 
-            # 主推文 Segment
-            segments.append(
-                ContentSegment(
-                    text=main_text,
-                    source_url=normalized_url
-                )
+            "user.fields":
+                "username",
+
+            "media.fields":
+                "url,preview_image_url",
+        }
+
+        res = self._safe_get(api_url, params)
+        payload = res.json()
+
+        tweet = payload.get("data")
+
+        if not tweet:
+            raise ParseError("Tweet not found")
+
+        users = payload.get("includes", {}).get("users", [])
+        media = payload.get("includes", {}).get("media", [])
+
+        username = "Unknown"
+
+        if users:
+            username = users[0].get("username", "Unknown")
+
+        image_urls = []
+
+        for m in media:
+            if "url" in m:
+                image_urls.append(m["url"])
+            elif "preview_image_url" in m:
+                image_urls.append(m["preview_image_url"])
+
+        segments = [
+            ContentSegment(
+                text=tweet["text"],
+                source_url=url,
+            )
+        ]
+
+        conversation_id = tweet.get("conversation_id")
+
+        if conversation_id:
+            thread = self._fetch_thread(
+                conversation_id,
+                username,
             )
 
-            # 回覆推文 Segments
-            for reply in reply_tweets:
+            for item in thread:
                 segments.append(
                     ContentSegment(
-                        text=reply["text"],
-                        source_url=reply["url"]
+                        text=item["text"],
+                        source_url=item["url"],
                     )
                 )
-                all_texts.append(reply["text"])
 
-            combined_text = "\n".join(all_texts)
+        full_text = "\n".join(
+            segment.text
+            for segment in segments
+        )
 
-            source_content = SourceContent(
-                platform=self.platform,
-                source_url=normalized_url,
+        return [
+            SourceContent(
+                platform="x",
+                source_url=url,
                 source_type="post",
-                author=author,
-                title=None,
-                text=combined_text,
-                segments=segments if len(segments) > 1 else [],
-                suggested_collection_name=f"@{author} 的餐廳推薦"
+                author=username,
+                text=full_text,
+                segments=segments,
+                image_urls=image_urls,
+                suggested_collection_name=f"@{username}",
+            )
+        ]
+
+    # ==================================================
+    # Thread
+    # ==================================================
+
+    def _fetch_thread(
+        self,
+        conversation_id: str,
+        username: str,
+    ):
+        api_url = (
+            "https://api.twitter.com/2/tweets/search/recent"
+        )
+
+        params = {
+            "query":
+                f"conversation_id:{conversation_id} "
+                f"from:{username}",
+
+            "tweet.fields":
+                "text,created_at,author_id",
+
+            "max_results": 100,
+        }
+
+        res = self._safe_get(api_url, params)
+
+        tweets = res.json().get("data", [])
+
+        tweets = sorted(
+            tweets,
+            key=lambda x: x.get("created_at", "")
+        )
+
+        results = []
+
+        for tweet in tweets:
+            if tweet["id"] == conversation_id:
+                continue
+
+            results.append(
+                {
+                    "text": tweet["text"],
+                    "url":
+                        f"https://x.com/"
+                        f"{username}/status/{tweet['id']}",
+                }
             )
 
-            return [source_content]
+        return results
 
-        except ParseError:
-            raise
-        except Exception as e:
-            raise ParseError(f"抓取推文失敗: {str(e)}")
+    # ==================================================
+    # Profile
+    # ==================================================
 
-    # ========================================================================
-    # 個人檔案抓取
-    # ========================================================================
+    def _fetch_profile(
+        self,
+        url: str,
+    ) -> list[SourceContent]:
 
-    def _fetch_profile(self, url: str) -> list[SourceContent]:
-        """抓取個人檔案的最近推文"""
-        try:
-            normalized_url = url.replace("twitter.com", "x.com")
+        username = self._extract_username(url)
 
-            username = self._extract_username(normalized_url)
-            if not username:
-                raise ParseError("無效的使用者 URL 格式")
+        if not username:
+            raise ParseError("Invalid profile URL")
 
-            # 透過指定的 Nitter 鏡像站輪詢抓取最新推文
-            tweets = self._fetch_user_tweets(username)
+        user_url = (
+            f"https://api.twitter.com/2/users/"
+            f"by/username/{username}"
+        )
 
-            if not tweets:
-                raise ParseError(f"無法獲取 @{username} 的推文（指定鏡像站輪詢均失敗或無公開內容）")
+        user_res = self._safe_get(user_url)
 
-            # 篩選食物相關推文
-            food_tweets = [t for t in tweets if self._is_food_related(t["text"])]
+        user_data = user_res.json().get("data")
 
-            if not food_tweets:
-                raise ParseError(f"@{username} 的最新推文中找不到食物相關內容")
+        if not user_data:
+            raise ParseError("User not found")
 
-            source_contents = []
-            for tweet in food_tweets:
-                source_content = SourceContent(
-                    platform=self.platform,
-                    source_url=tweet["url"],
+        user_id = user_data["id"]
+
+        timeline_url = (
+            f"https://api.twitter.com/2/users/"
+            f"{user_id}/tweets"
+        )
+
+        params = {
+            "max_results": 20,
+            "tweet.fields":
+                "text,created_at",
+            "exclude":
+                "retweets,replies",
+        }
+
+        latest_id = self._since_map.get(user_id)
+
+        if latest_id:
+            params["since_id"] = latest_id
+
+        timeline_res = self._safe_get(
+            timeline_url,
+            params,
+        )
+
+        tweets = (
+            timeline_res
+            .json()
+            .get("data", [])
+        )
+
+        if not tweets:
+            return []
+
+        self._since_map[user_id] = tweets[0]["id"]
+
+        results = []
+
+        for tweet in tweets:
+            text = tweet["text"]
+
+            if not self._is_food_related(text):
+                continue
+
+            results.append(
+                SourceContent(
+                    platform="x",
+                    source_url=(
+                        f"https://x.com/"
+                        f"{username}/status/{tweet['id']}"
+                    ),
                     source_type="post",
                     author=username,
-                    title=None,
-                    text=tweet["text"],
-                    segments=[],
-                    suggested_collection_name=f"@{username} 的餐廳推薦"
+                    text=text,
+                    segments=[
+                        ContentSegment(
+                            text=text,
+                            source_url=(
+                                f"https://x.com/"
+                                f"{username}/status/{tweet['id']}"
+                            ),
+                        )
+                    ],
+                    image_urls=[],
+                    suggested_collection_name=f"@{username}",
                 )
-                source_contents.append(source_content)
+            )
 
-            return source_contents
+        return results
 
-        except ParseError:
-            raise
-        except Exception as e:
-            raise ParseError(f"抓取個人檔案失敗: {str(e)}")
+    # ==================================================
+    # Helpers
+    # ==================================================
 
-    # ========================================================================
-    # URL 解析
-    # ========================================================================
+    def _extract_tweet_id(
+        self,
+        url: str,
+    ) -> Optional[str]:
 
-    def _extract_tweet_id(self, url: str) -> Optional[str]:
-        """從 URL 提取推文 ID"""
-        match = re.search(r"/status/(\d+)", url)
-        return match.group(1) if match else None
+        match = re.search(
+            r"/status/(\d+)",
+            url,
+        )
 
-    def _extract_username(self, url: str) -> Optional[str]:
-        """從 URL 提取使用者名稱"""
-        url = url.split("?")[0].rstrip("/")
-        match = re.search(r"x\.com/@?([a-zA-Z0-9_]+)(?:/|$)", url)
-        if match:
-            return match.group(1)
-        return None
+        return (
+            match.group(1)
+            if match
+            else None
+        )
 
-    # ========================================================================
-    # 推文核心抓取 (Fallback)
-    # ========================================================================
+    def _extract_username(
+        self,
+        url: str,
+    ) -> Optional[str]:
 
-    def _fetch_tweet_with_fallback(self, url: str, tweet_id: str) -> Optional[dict]:
-        """優先順序獲取推文（移除了官方 API v2 終端備援）"""
-        # 方案 1：oEmbed (官方免認證 API)
-        result = self._fetch_tweet_via_oembed(url)
-        if result:
-            print("✅ 使用 oEmbed 成功")
-            return result
+        match = re.search(
+            r"(?:twitter\.com|x\.com)/@?([A-Za-z0-9_]+)",
+            url,
+        )
 
-        # 方案 2：指定 Nitter 鏡像站列表輪詢
-        result = self._fetch_tweet_via_nitter(url)
-        if result:
-            print("✅ 使用 Nitter 鏡像輪詢成功")
-            return result
+        return (
+            match.group(1)
+            if match
+            else None
+        )
 
-        print("❌ 所有方案均失敗")
-        return None
+    def _is_food_related(
+        self,
+        text: str,
+    ) -> bool:
 
-    def _fetch_tweet_via_oembed(self, url: str) -> Optional[dict]:
-        """使用 X oEmbed API 獲取推文"""
-        try:
-            oembed_url = "https://publish.twitter.com/oembed"
-            params = {
-                "url": url,
-                "omit_script": "true",
-                "hide_thread": "false"
-            }
-
-            response = requests.get(oembed_url, params=params, headers=self.HEADERS, timeout=10)
-            response.raise_for_status()
-            data = response.json()
-
-            # X oEmbed has NO "text" field — the tweet body lives inside the
-            # "html" blockquote. Extract the <p> text, keeping <br> as newlines.
-            text = self._extract_text_from_oembed_html(data.get("html", ""))
-            if not text:
-                # Empty body -> treat as a miss so the Nitter fallback runs.
-                return None
-
-            return {
-                "text": text,
-                "author_name": data.get("author_name", "Unknown"),
-                "author_url": data.get("author_url", ""),
-                "url": data.get("url", url),
-            }
-        except Exception as e:
-            print(f"⚠️ oEmbed 失敗: {e}")
-            return None
-
-    def _extract_text_from_oembed_html(self, html: str) -> str:
-        """Pull the tweet body out of the oEmbed html blockquote.
-
-        The text sits in the first <p>; <br> tags are the original line breaks,
-        so convert them to newlines before reading the text.
-        """
-        if not html:
-            return ""
-        soup = BeautifulSoup(html, "html.parser")
-        p = soup.find("p")
-        if not p:
-            return ""
-        for br in p.find_all("br"):
-            br.replace_with("\n")
-        return p.get_text().strip()
-
-    def _fetch_tweet_via_nitter(self, url: str) -> Optional[dict]:
-        """使用指定的 Nitter 鏡像站輪詢爬取單條推文"""
-        username = self._extract_username(url)
-        tweet_id = self._extract_tweet_id(url)
-        if not username or not tweet_id:
-            return None
-
-        for instance in self.NITTER_INSTANCES:
-            try:
-                nitter_url = f"https://{instance}/{username}/status/{tweet_id}"
-                response = requests.get(nitter_url, headers=self.HEADERS, timeout=10)
-                if response.status_code != 200:
-                    continue
-
-                soup = BeautifulSoup(response.text, "html.parser")
-                main_tweet_div = soup.find("div", class_="main-tweet")
-                target_soup = main_tweet_div if main_tweet_div else soup
-
-                tweet_elem = target_soup.find("div", class_="tweet-text")
-                username_elem = target_soup.find("a", class_="username")
-
-                if tweet_elem:
-                    text = tweet_elem.get_text().strip()
-                    author = username_elem.get_text().replace("@", "").strip() if username_elem else username
-                    return {
-                        "text": text,
-                        "author_name": author,
-                        "author_url": f"https://x.com/{author}",
-                        "url": f"https://x.com/{author}/status/{tweet_id}"
-                    }
-            except Exception as e:
-                print(f"⚠️ Nitter 節點 [{instance}] 抓取推文異常: {e}")
-                continue
-        return None
-
-    # ========================================================================
-    # 執行緒與列表爬取（全新升級為鏡像輪詢架構）
-    # ========================================================================
-
-    def _fetch_thread_replies(self, tweet_id: str, author: str) -> list[dict]:
-        """透過指定鏡像站輪詢解析原作者的執行緒 (Thread) 回覆串"""
-        for instance in self.NITTER_INSTANCES:
-            try:
-                nitter_url = f"https://{instance}/{author}/status/{tweet_id}"
-                response = requests.get(nitter_url, headers=self.HEADERS, timeout=10)
-                if response.status_code != 200:
-                    continue
-
-                soup = BeautifulSoup(response.text, "html.parser")
-                replies = []
-
-                # Nitter 結構中，回覆區塊通常帶有 "reply" class
-                reply_divs = soup.find_all("div", class_="reply")
-                for div in reply_divs:
-                    username_elem = div.find("a", class_="username")
-                    if not username_elem:
-                        continue
-                    
-                    current_user = username_elem.get_text().replace("@", "").strip()
-                    
-                    # 精確比對是否為原作者自己的連續推文 (即 Thread 執行緒)
-                    if current_user.lower() == author.lower():
-                        text_elem = div.find("div", class_="tweet-text")
-                        link_elem = div.find("a", class_="tweet-link")
-                        
-                        if text_elem:
-                            reply_path = link_elem["href"] if link_elem else f"/{author}/status/{tweet_id}"
-                            replies.append({
-                                "text": text_elem.get_text().strip(),
-                                "url": urljoin("https://x.com", reply_path)
-                            })
-                
-                if replies:
-                    return replies[:10]  # 最多返回前 10 個連貫回覆
-            except Exception as e:
-                print(f"⚠️ Nitter 節點 [{instance}] 抓取回覆串異常: {e}")
-                continue
-        return []
-
-    def _fetch_user_tweets(self, username: str, max_tweets: int = 20) -> list[dict]:
-        """透過指定鏡像站輪詢爬取使用者最新推文清單"""
-        for instance in self.NITTER_INSTANCES:
-            try:
-                url = f"https://{instance}/{username}"
-                response = requests.get(url, headers=self.HEADERS, timeout=10)
-                if response.status_code != 200:
-                    continue
-
-                soup = BeautifulSoup(response.text, "html.parser")
-                tweets = []
-
-                # Nitter 列表中，推文主要容器為 "tweet-body"
-                tweet_containers = soup.find_all("div", class_="tweet-body")
-                for container in tweet_containers[:max_tweets]:
-                    text_elem = container.find("div", class_="tweet-text")
-                    link_elem = container.find("a", class_="tweet-link")
-
-                    if text_elem and link_elem:
-                        tweets.append({
-                            "text": text_elem.get_text().strip(),
-                            "url": urljoin("https://x.com", link_elem["href"]),
-                            "author": username
-                        })
-                
-                if tweets:
-                    return tweets
-            except Exception as e:
-                print(f"⚠️ Nitter 節點 [{instance}] 抓取用戶清單異常: {e}")
-                continue
-        return []
-
-    # ========================================================================
-    # 內容篩選
-    # ========================================================================
-
-    def _is_food_related(self, text: str) -> bool:
-        """檢測推文是否與食物相關"""
         text_lower = text.lower()
+
         for keyword in self.FOOD_KEYWORDS:
             if keyword.lower() in text_lower:
                 return True
+
         return False
