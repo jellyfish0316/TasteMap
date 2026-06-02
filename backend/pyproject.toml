@@ -33,6 +33,10 @@ dependencies = [
     "playwright>=1.44",
     "playwright>=1.45",
     "youtube-transcript-api>=0.6",
+    "yt-dlp>=2025.1.15",
+    "pillow>=10.0",
+    "pytesseract>=0.3.13",
+    "faster-whisper>=1.1.0",
 ]
 
 [project.optional-dependencies]
