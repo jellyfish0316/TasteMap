@@ -55,6 +55,13 @@ export default function MapScreen() {
   // dismissing — presenting a pageSheet while another is mid-dismiss drops the
   // present on iOS (same hazard as closeAfterManage in CollectionDetailView).
   const pendingDetail = useRef<{ id: string; editable: boolean } | null>(null);
+  // Tapping a place inside a collection drops the list sheet down to reveal the
+  // map (flown to the pin) and shows the place sheet. On iOS we can't present the
+  // place sheet until the list sheet finishes dismissing (present-during-dismiss
+  // is silently dropped), so the placeId waits here. reopenCollection remembers
+  // which list to restore once the place sheet closes.
+  const pendingSelectId = useRef<string | null>(null);
+  const reopenCollection = useRef<{ id: string; editable: boolean } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   // A place picked from the map search: drives the temporary pin + the bottom card.
   const [searchPlace, setSearchPlace] = useState<PlaceCandidate | null>(null);
@@ -125,6 +132,43 @@ export default function MapScreen() {
     // Remember the target so a later marker-driven remount keeps this camera.
     mapRegion.current = region;
     mapRef.current?.animateToRegion(region, 600);
+  }
+
+  // Fly the camera to a place's pin (Google-Maps style). No-op if the place isn't
+  // on the current map (e.g. a coordinate-less import). Mirrors focusSearchPlace:
+  // we store the region so a later marker-driven remount keeps this camera.
+  function flyToPlace(placeId: string) {
+    const pin = mapPins.find((p) => p.id === placeId);
+    if (!pin) return;
+    const region: Region = {
+      latitude: pin.lat,
+      longitude: pin.lng,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    };
+    mapRegion.current = region;
+    mapRef.current?.animateToRegion(region, 600);
+  }
+
+  // Tapped a place row inside the open collection sheet: fly to its pin, drop the
+  // list sheet, and open the place sheet over the now-visible map.
+  function openPlaceFromCollection(placeId: string) {
+    flyToPlace(placeId);
+    reopenCollection.current = collectionDetail;
+    setCollectionDetail(null);
+    if (Platform.OS === "ios") {
+      // Wait for the list sheet's dismiss to finish (onDismiss) before presenting.
+      pendingSelectId.current = placeId;
+    } else {
+      setSelected({ id: placeId } as PlaceSummary);
+    }
+  }
+
+  // Closing the place sheet restores the collection it was opened from.
+  function reopenCollectionSheet() {
+    if (!reopenCollection.current) return;
+    setCollectionDetail(reopenCollection.current);
+    reopenCollection.current = null;
   }
 
   // Coordinate for the always-mounted temporary pin (kept mounted, just toggled via
@@ -274,11 +318,12 @@ export default function MapScreen() {
 
       <PlaceDetailSheet
         placeId={selected?.id ?? null}
-        onClose={() => setSelected(null)}
-        onAdd={() => {
+        onClose={() => {
           setSelected(null);
-          setSearchOpen(true);
+          // Android has no onDismiss; restore the list right away (no iOS race).
+          if (Platform.OS !== "ios") reopenCollectionSheet();
         }}
+        onDismiss={reopenCollectionSheet}
       />
       <MapSearchSheet
         visible={searchOpen}
@@ -329,9 +374,14 @@ export default function MapScreen() {
         editable={collectionDetail?.editable ?? true}
         onClose={() => setCollectionDetail(null)}
         onChanged={() => void refresh()}
-        onOpenPlace={(id) => {
-          setCollectionDetail(null);
-          setSelected({ id } as PlaceSummary);
+        onOpenPlace={openPlaceFromCollection}
+        onDismiss={() => {
+          // List sheet finished dismissing — now it's safe to present the place
+          // sheet over the revealed map (iOS present-during-dismiss workaround).
+          if (pendingSelectId.current) {
+            setSelected({ id: pendingSelectId.current } as PlaceSummary);
+            pendingSelectId.current = null;
+          }
         }}
       />
     </View>
