@@ -1,15 +1,16 @@
-import { collectionApi } from "@tastemap/api-client";
+import { collectionApi, socialApi } from "@tastemap/api-client";
 import { colors } from "@tastemap/tokens";
-import type { Collection, PlaceSummary } from "@tastemap/types";
+import type { Collection, FeedItem, PlaceCandidate, PlaceSummary } from "@tastemap/types";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Modal, Pressable, Text, View } from "react-native";
-import MapView, { Marker, PROVIDER_DEFAULT } from "react-native-maps";
+import { FlatList, Modal, Platform, Pressable, Text, View } from "react-native";
+import MapView, { Marker, PROVIDER_DEFAULT, type Region } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { CollectionDetailModal, CollectionRow } from "@/components/CollectionDetailView";
+import { MapSearchSheet } from "@/components/MapSearchSheet";
 import { PlaceDetailSheet } from "@/components/PlaceDetailSheet";
 import { PlaceSearchModal } from "@/components/PlaceSearchModal";
-import { EmptyState, IconButton } from "@/components/mobileUi";
+import { Avatar, EmptyState, IconButton } from "@/components/mobileUi";
 import { useAuthStore } from "@/stores/authStore";
 import { useImportStore } from "@/stores/importStore";
 import { useMapStore } from "@/stores/mapStore";
@@ -28,7 +29,10 @@ type MapPin = PlaceSummary & {
   isFollowing: boolean;
 };
 
-function validCoordinate(pin: PlaceSummary): { lat: number; lng: number } | null {
+function validCoordinate(pin: {
+  lat: number | null;
+  lng: number | null;
+}): { lat: number; lng: number } | null {
   const lat = Number(pin.lat);
   const lng = Number(pin.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
@@ -42,15 +46,35 @@ export default function MapScreen() {
   const [filter, setFilter] = useState<"all" | "mine" | "following">("all");
   const [selected, setSelected] = useState<PlaceSummary | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
+  const [feed, setFeed] = useState<FeedItem[]>([]);
   const [collectionsOpen, setCollectionsOpen] = useState(false);
-  const [collectionDetailId, setCollectionDetailId] = useState<string | null>(null);
+  const [collectionDetail, setCollectionDetail] = useState<{ id: string; editable: boolean } | null>(
+    null,
+  );
+  // Opening the detail sheet has to wait for the collections sheet to finish
+  // dismissing — presenting a pageSheet while another is mid-dismiss drops the
+  // present on iOS (same hazard as closeAfterManage in CollectionDetailView).
+  const pendingDetail = useRef<{ id: string; editable: boolean } | null>(null);
+  // Tapping a place inside a collection drops the list sheet down to reveal the
+  // map (flown to the pin) and shows the place sheet. On iOS we can't present the
+  // place sheet until the list sheet finishes dismissing (present-during-dismiss
+  // is silently dropped), so the placeId waits here. reopenCollection remembers
+  // which list to restore once the place sheet closes.
+  const pendingSelectId = useRef<string | null>(null);
+  const reopenCollection = useRef<{ id: string; editable: boolean } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  // A place picked from the map search: drives the temporary pin + the bottom card.
+  const [searchPlace, setSearchPlace] = useState<PlaceCandidate | null>(null);
+  // When true, the save-to-list sheet is open, seeded with `searchPlace`.
+  const [saveOpen, setSaveOpen] = useState(false);
+  const mapRef = useRef<MapView>(null);
   const openImport = useImportStore((s) => s.openModal);
 
   async function refresh() {
     if (!ready || !token) return;
     void fetchMap();
     void collectionApi.list().then(setCollections).catch(() => setCollections([]));
+    void socialApi.feed().then(setFeed).catch(() => setFeed([]));
   }
 
   useEffect(() => {
@@ -91,10 +115,71 @@ export default function MapScreen() {
   const mapRegion = useRef(INITIAL_REGION);
   const mapKey = useMemo(() => visiblePins.map((pin) => pin.id).join("|"), [visiblePins]);
 
+  // Picked a place from the search sheet: fly the camera there (Google-Maps style)
+  // and drop a temporary pin. We don't touch the marker set / mapKey here, so the
+  // map instance stays mounted and animateToRegion works without the Fabric remount.
+  function focusSearchPlace(place: PlaceCandidate) {
+    const coordinate = validCoordinate(place);
+    setSearchOpen(false);
+    if (!coordinate) return;
+    setSearchPlace(place);
+    const region: Region = {
+      latitude: coordinate.lat,
+      longitude: coordinate.lng,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    };
+    // Remember the target so a later marker-driven remount keeps this camera.
+    mapRegion.current = region;
+    mapRef.current?.animateToRegion(region, 600);
+  }
+
+  // Fly the camera to a place's pin (Google-Maps style). No-op if the place isn't
+  // on the current map (e.g. a coordinate-less import). Mirrors focusSearchPlace:
+  // we store the region so a later marker-driven remount keeps this camera.
+  function flyToPlace(placeId: string) {
+    const pin = mapPins.find((p) => p.id === placeId);
+    if (!pin) return;
+    const region: Region = {
+      latitude: pin.lat,
+      longitude: pin.lng,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    };
+    mapRegion.current = region;
+    mapRef.current?.animateToRegion(region, 600);
+  }
+
+  // Tapped a place row inside the open collection sheet: fly to its pin, drop the
+  // list sheet, and open the place sheet over the now-visible map.
+  function openPlaceFromCollection(placeId: string) {
+    flyToPlace(placeId);
+    reopenCollection.current = collectionDetail;
+    setCollectionDetail(null);
+    if (Platform.OS === "ios") {
+      // Wait for the list sheet's dismiss to finish (onDismiss) before presenting.
+      pendingSelectId.current = placeId;
+    } else {
+      setSelected({ id: placeId } as PlaceSummary);
+    }
+  }
+
+  // Closing the place sheet restores the collection it was opened from.
+  function reopenCollectionSheet() {
+    if (!reopenCollection.current) return;
+    setCollectionDetail(reopenCollection.current);
+    reopenCollection.current = null;
+  }
+
+  // Coordinate for the always-mounted temporary pin (kept mounted, just toggled via
+  // opacity, so we never insert/remove a marker on a live map — that crashes Fabric).
+  const searchCoord = searchPlace ? validCoordinate(searchPlace) : null;
+
   return (
     <View className="flex-1 bg-bg">
       <MapView
         key={mapKey}
+        ref={mapRef}
         provider={PROVIDER_DEFAULT}
         style={{ flex: 1 }}
         initialRegion={mapRegion.current}
@@ -112,6 +197,23 @@ export default function MapScreen() {
             onPress={() => setSelected(pin)}
           />
         ))}
+        {/* Temporary search pin. Always mounted so we never add/remove a marker on a
+            live map (that's the Fabric crash). When idle it's parked off-screen at
+            (0,0) instead of hidden via opacity — opacity on a native pin is
+            unreliable in both directions, so visibility is driven purely by the
+            coordinate. tracksViewChanges must stay false or the marker re-renders
+            its bitmap every frame and lags the whole map. */}
+        <Marker
+          key="__search__"
+          coordinate={
+            searchCoord
+              ? { latitude: searchCoord.lat, longitude: searchCoord.lng }
+              : { latitude: 0, longitude: 0 }
+          }
+          pinColor={colors.danger.DEFAULT}
+          tracksViewChanges={false}
+          onPress={() => searchPlace && setSaveOpen(true)}
+        />
       </MapView>
 
       {/* floating title */}
@@ -176,6 +278,31 @@ export default function MapScreen() {
         >
           <Text className="font-sans text-base font-extrabold text-on-accent">↗ 貼連結匯入</Text>
         </Pressable>
+        {searchPlace && (
+          <View className="mx-3 mb-2 rounded-md bg-surface p-4 shadow-sh-3">
+            <View className="flex-row items-start justify-between gap-3">
+              <View className="flex-1">
+                <Text className="font-sans text-base font-extrabold text-ink" numberOfLines={1}>
+                  {searchPlace.name}
+                </Text>
+                {searchPlace.address && (
+                  <Text className="mt-1 font-sans text-sm leading-5 text-ink-3" numberOfLines={2}>
+                    {searchPlace.address}
+                  </Text>
+                )}
+              </View>
+              <Pressable onPress={() => setSearchPlace(null)} hitSlop={8}>
+                <Text className="font-sans text-2xl text-ink-3">×</Text>
+              </Pressable>
+            </View>
+            <Pressable
+              onPress={() => setSaveOpen(true)}
+              className="mt-3 h-11 flex-row items-center justify-center rounded-pill bg-accent"
+            >
+              <Text className="font-sans text-base font-extrabold text-on-accent">加入清單</Text>
+            </Pressable>
+          </View>
+        )}
         <View className="mx-3 mb-0 flex-row gap-2">
           <Pressable
             onPress={() => setCollectionsOpen(true)}
@@ -191,59 +318,127 @@ export default function MapScreen() {
 
       <PlaceDetailSheet
         placeId={selected?.id ?? null}
-        onClose={() => setSelected(null)}
-        onAdd={() => {
+        onClose={() => {
           setSelected(null);
-          setSearchOpen(true);
+          // Android has no onDismiss; restore the list right away (no iOS race).
+          if (Platform.OS !== "ios") reopenCollectionSheet();
         }}
+        onDismiss={reopenCollectionSheet}
+      />
+      <MapSearchSheet
+        visible={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onPick={focusSearchPlace}
       />
       <PlaceSearchModal
-        visible={searchOpen}
+        visible={saveOpen}
         collections={collections}
-        onClose={() => setSearchOpen(false)}
-        onSaved={() => void refresh()}
+        initialPlace={searchPlace}
+        onClose={() => setSaveOpen(false)}
+        onSaved={() => {
+          setSaveOpen(false);
+          setSearchPlace(null);
+          void refresh();
+        }}
       />
       <CollectionsModal
         visible={collectionsOpen}
         collections={collections}
+        feed={feed}
         onClose={() => setCollectionsOpen(false)}
+        onDismiss={() => {
+          // Collections sheet finished dismissing — now it's safe to present
+          // whatever the user tapped (a list detail, or the import flow).
+          if (pendingDetail.current) {
+            setCollectionDetail(pendingDetail.current);
+            pendingDetail.current = null;
+          }
+        }}
         onOpenImport={() => {
           setCollectionsOpen(false);
           openImport();
         }}
-        onOpenList={(id) => {
+        onOpenList={(id, editable) => {
           setCollectionsOpen(false);
-          setCollectionDetailId(id);
+          // iOS drops a pageSheet presented during another's dismiss, so defer
+          // until onDismiss fires. Android has no such race (and no onDismiss).
+          if (Platform.OS === "ios") {
+            pendingDetail.current = { id, editable };
+          } else {
+            setCollectionDetail({ id, editable });
+          }
         }}
       />
       <CollectionDetailModal
-        collectionId={collectionDetailId}
-        onClose={() => setCollectionDetailId(null)}
+        collectionId={collectionDetail?.id ?? null}
+        editable={collectionDetail?.editable ?? true}
+        onClose={() => setCollectionDetail(null)}
         onChanged={() => void refresh()}
-        onOpenPlace={(id) => {
-          setCollectionDetailId(null);
-          setSelected({ id } as PlaceSummary);
+        onOpenPlace={openPlaceFromCollection}
+        onDismiss={() => {
+          // List sheet finished dismissing — now it's safe to present the place
+          // sheet over the revealed map (iOS present-during-dismiss workaround).
+          if (pendingSelectId.current) {
+            setSelected({ id: pendingSelectId.current } as PlaceSummary);
+            pendingSelectId.current = null;
+          }
         }}
       />
     </View>
   );
 }
 
+function SectionLabel({ zh, en }: { zh: string; en: string }) {
+  return (
+    <Text className="mb-2 font-sans text-xs font-extrabold uppercase tracking-wide text-ink-3">
+      {zh} · {en}
+    </Text>
+  );
+}
+
+function FollowingRow({ item, onPress }: { item: FeedItem; onPress: () => void }) {
+  const ownerLabel = item.owner.display_name || item.owner.username;
+  return (
+    <Pressable onPress={onPress} className="rounded-md bg-surface p-4 shadow-sh-1">
+      <View className="flex-row items-center gap-3">
+        <Avatar label={ownerLabel} size={36} />
+        <View className="flex-1">
+          <Text className="font-sans text-base font-extrabold text-ink" numberOfLines={1}>
+            {item.collection.name}
+          </Text>
+          <Text className="mt-0.5 font-sans text-sm text-ink-3" numberOfLines={1}>
+            by @{item.owner.username}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 function CollectionsModal({
   visible,
   collections,
+  feed,
   onClose,
+  onDismiss,
   onOpenImport,
   onOpenList,
 }: {
   visible: boolean;
   collections: Collection[];
+  feed: FeedItem[];
   onClose: () => void;
+  onDismiss: () => void;
   onOpenImport: () => void;
-  onOpenList: (id: string) => void;
+  onOpenList: (id: string, editable: boolean) => void;
 }) {
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onDismiss={onDismiss}
+    >
       <SafeAreaView className="flex-1 bg-bg">
         <View className="flex-row items-center justify-between px-4 pb-3 pt-2">
           <View>
@@ -258,24 +453,41 @@ function CollectionsModal({
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 40 }}
           ListHeaderComponent={
-            <Pressable
-              onPress={onOpenImport}
-              className="mb-2 rounded-md border border-accent bg-accent-wash p-4"
-            >
-              <Text className="font-sans text-base font-extrabold text-accent-ink">
-                從連結匯入推薦
-              </Text>
-              <Text className="mt-1 font-sans text-sm leading-5 text-ink-3">
-                貼上社群或地圖連結，自動建立地點卡片。
-              </Text>
-            </Pressable>
+            <View>
+              <Pressable
+                onPress={onOpenImport}
+                className="mb-4 rounded-md border border-accent bg-accent-wash p-4"
+              >
+                <Text className="font-sans text-base font-extrabold text-accent-ink">
+                  從連結匯入推薦
+                </Text>
+                <Text className="mt-1 font-sans text-sm leading-5 text-ink-3">
+                  貼上社群或地圖連結，自動建立地點卡片。
+                </Text>
+              </Pressable>
+              <SectionLabel zh="我的清單" en="MY COLLECTIONS" />
+            </View>
           }
           ListEmptyComponent={
             <EmptyState title="還沒有清單" body="先匯入連結，或用搜尋手動新增一家店。" />
           }
           renderItem={({ item }) => (
-            <CollectionRow collection={item} onPress={() => onOpenList(item.id)} />
+            <CollectionRow collection={item} onPress={() => onOpenList(item.id, true)} />
           )}
+          ListFooterComponent={
+            feed.length > 0 ? (
+              <View className="mt-6 gap-[10px]">
+                <SectionLabel zh="追蹤中" en="FOLLOWING" />
+                {feed.map((item) => (
+                  <FollowingRow
+                    key={item.collection.id}
+                    item={item}
+                    onPress={() => onOpenList(item.collection.id, false)}
+                  />
+                ))}
+              </View>
+            ) : null
+          }
         />
       </SafeAreaView>
     </Modal>

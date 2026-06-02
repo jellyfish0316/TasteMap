@@ -12,6 +12,7 @@ The backend is selectable via `LLM_PROVIDER` (anthropic | openai):
     gpt-4o models cache long prompt prefixes automatically.
 Either way the output is the same canonical `ExtractedPlace[]`.
 """
+
 from __future__ import annotations
 
 import json
@@ -107,7 +108,9 @@ def _build_user_content(content: SourceContent) -> str:
         parts.append(f"\n--- segment {i}{ts}{link} ---\n{seg.text}")
     # image_urls are passed as references; wire real vision input here if/when needed.
     if content.image_urls:
-        parts.append("\n--- images (URLs; OCR/caption if relevant) ---\n" + "\n".join(content.image_urls))
+        parts.append(
+            "\n--- images (URLs; OCR/caption if relevant) ---\n" + "\n".join(content.image_urls)
+        )
     return "\n".join(parts)
 
 
@@ -125,7 +128,9 @@ def extract_places(content: SourceContent, *, guidance: str | None = None) -> li
     elif provider == "anthropic":
         text = _complete_anthropic(user_content, guidance)
     else:
-        raise ParseError(f"Unknown LLM_PROVIDER {settings.llm_provider!r}; use 'anthropic' or 'openai'.")
+        raise ParseError(
+            f"Unknown LLM_PROVIDER {settings.llm_provider!r}; use 'anthropic' or 'openai'."
+        )
 
     text = text.strip()
     try:
@@ -133,7 +138,15 @@ def extract_places(content: SourceContent, *, guidance: str | None = None) -> li
     except json.JSONDecodeError as exc:
         raise ParseError(f"LLM returned non-JSON output: {text[:200]}") from exc
 
-    places = [ExtractedPlace.model_validate(item) for item in data.get("places", [])]
+    # Drop explicit nulls so each field falls back to its default (list fields ->
+    # [], optional scalars -> None). LLMs routinely emit "context_tags": null /
+    # "dishes": null, which would otherwise fail validation on the non-optional
+    # list fields and sink the whole unit.
+    raw_places = [p for p in data.get("places", []) if isinstance(p, dict)]
+    places = [
+        ExtractedPlace.model_validate({k: v for k, v in item.items() if v is not None})
+        for item in raw_places
+    ]
     # Default each place's deep link to the unit it came from. For a profile fan-out
     # every unit is a distinct post URL, so this gives each card a correct jump-back
     # link even when the LLM didn't echo one.

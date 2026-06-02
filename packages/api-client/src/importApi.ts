@@ -20,6 +20,17 @@ export const importApi = {
     return data;
   },
 
+  // The current user's recent import jobs (newest first), each with a candidate_count.
+  async list(): Promise<ImportJob[]> {
+    const { data } = await client().get<ImportJob[]>("/imports");
+    return data;
+  },
+
+  // Discard a job (and its candidates) the user doesn't want.
+  async remove(jobId: string): Promise<void> {
+    await client().delete(`/imports/${jobId}`);
+  },
+
   async candidates(jobId: string): Promise<ImportCandidate[]> {
     const { data } = await client().get<ImportCandidate[]>(`/imports/${jobId}/candidates`);
     return data;

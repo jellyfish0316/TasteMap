@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     #: extract. Each post is one LLM call, so this bounds cost/latency — especially
     #: under CELERY_TASK_ALWAYS_EAGER (the whole loop runs inside the request).
     profile_max_posts: int = 25
+    #: Comment fan-out cap for "求推薦" (asking-for-recs) posts: when a single post
+    #: is a request rather than a recommendation, we crawl its replies for the
+    #: recommended places. This bounds how many replies we harvest + feed the LLM.
+    reply_max_comments: int = 30
 
     # Shared external services
     #: Which LLM backend the shared extractor uses: "anthropic" or "openai".

@@ -18,6 +18,7 @@ import { useImportStore } from "@/stores/importStore";
 export default function RootLayout() {
   const { ready, token, bootstrap } = useAuthStore();
   const startImport = useImportStore((s) => s.startImport);
+  const loadJobs = useImportStore((s) => s.loadJobs);
   const segments = useSegments();
   const router = useRouter();
   const pendingImportUrl = useRef<string | null>(null);
@@ -43,6 +44,12 @@ export default function RootLayout() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Once signed in, load recent import jobs so the queue + floating pill reflect
+  // work from a previous session (e.g. a job still waiting to be reviewed).
+  useEffect(() => {
+    if (token) void loadJobs();
+  }, [token, loadJobs]);
 
   // Accept tastemap://import?url=... from iOS share extension or other deep links.
   useEffect(() => {

@@ -136,6 +136,30 @@ cp .env.example .env                                  # set VITE_GOOGLE_MAPS_API
 npm run dev                                            # http://localhost:5173
 ```
 
+### Background worker — real import jobs (Celery)
+
+`.env.example` ships `CELERY_TASK_ALWAYS_EAGER=true`, so out of the box imports run
+**inline inside the API request** and you need no extra process. But the **mobile app**
+(and any realistic async flow) submits imports as background jobs via `POST /imports` —
+those run in a **Celery worker, not uvicorn**. To use that path, set
+`CELERY_TASK_ALWAYS_EAGER=false` in `backend/.env` and start a worker in its own terminal:
+
+```bash
+cd backend && source .venv/bin/activate
+celery -A app.workers.celery_app:celery_app worker --loglevel=info
+```
+
+> ⚠️ **The Celery worker does NOT hot-reload.** Unlike `uvicorn --reload`, it loads your
+> code once at startup and keeps running that copy — switching git branches or saving a
+> file changes nothing until you restart it. **After any backend/parser change, restart
+> the worker** or imports will silently keep using the old code:
+> ```bash
+> pkill -f "celery -A app.workers" && \
+>   celery -A app.workers.celery_app:celery_app worker --loglevel=info
+> ```
+> (If you don't need real background jobs, just leave `CELERY_TASK_ALWAYS_EAGER=true` and
+> skip the worker — uvicorn auto-reloads and runs imports inline.)
+
 ### Mobile app (Expo — iOS simulator)
 
 The mobile app talks to the backend at `http://localhost:8000/api/v1`, so **infra +
@@ -159,8 +183,10 @@ npx expo run:ios          # prebuild → compile native → boot simulator
   native project clean: `rm -rf ios && npx expo prebuild --platform ios --clean`.
 
 **Daily local stack** (each in its own terminal): `colima start` (if down) → step 1
-infra → step 2 backend (`uvicorn`) → mobile `npx expo run:ios`. `alembic upgrade head`
-only after a schema change, not every run.
+infra → step 2 backend (`uvicorn`) → **Celery worker** (if `CELERY_TASK_ALWAYS_EAGER=false`,
+which the mobile import flow needs) → mobile `npx expo run:ios`. `alembic upgrade head`
+only after a schema change, not every run. **Restart the Celery worker after any backend
+change** — it doesn't hot-reload (see above).
 
 **Keys you'll want in `backend/.env`:** `ANTHROPIC_API_KEY` (extraction) and
 `GOOGLE_PLACES_API_KEY` (matching — must have **Places API (New)** enabled). To try the

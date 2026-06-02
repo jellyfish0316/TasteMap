@@ -30,6 +30,8 @@ dependencies = [
     "openai>=1.40",
     # parsing helpers the platform owners may use
     "beautifulsoup4>=4.12",
+    "playwright>=1.44",
+    "playwright>=1.45",
     "youtube-transcript-api>=0.6",
     "yt-dlp>=2025.1.15",
     "pillow>=10.0",
