@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     youtube_frame_ocr_max_frames: int = 180
     youtube_frame_ocr_languages: str = "chi_tra+eng"
     youtube_asr_enabled: bool = False
+    #: ASR backend: "local" (faster-whisper, CPU/GPU on this box) or "openai"
+    #: (OpenAI Whisper API — reuses OPENAI_API_KEY, no local model/GPU needed).
+    youtube_asr_backend: str = "local"
+    #: OpenAI Whisper model + per-file upload ceiling (the API rejects files > 25 MB).
+    youtube_asr_openai_model: str = "whisper-1"
+    youtube_asr_openai_max_mb: int = 25
     youtube_asr_model_size: str = "small"
     youtube_asr_device: str = "cpu"
     youtube_asr_compute_type: str = "int8"

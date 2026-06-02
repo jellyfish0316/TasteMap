@@ -38,10 +38,9 @@ def transcribe_youtube_audio(
         return cached
 
     try:
-        from faster_whisper import WhisperModel
         from yt_dlp import YoutubeDL
     except ImportError as exc:
-        raise ParseError("faster-whisper and yt-dlp are required for YouTube ASR") from exc
+        raise ParseError("yt-dlp is required for YouTube ASR") from exc
 
     with tempfile.TemporaryDirectory(prefix="tastemap-youtube-asr-") as tmp:
         tmp_path = Path(tmp)
@@ -54,34 +53,119 @@ def transcribe_youtube_audio(
             start_seconds=start_seconds,
             clip_seconds=clip_seconds,
         )
-        model = WhisperModel(
-            settings.youtube_asr_model_size,
-            device=settings.youtube_asr_device,
-            compute_type=settings.youtube_asr_compute_type,
-        )
-        segments, _ = model.transcribe(
-            str(audio_path),
-            language=settings.youtube_asr_language or None,
-            initial_prompt=settings.youtube_asr_initial_prompt or None,
-            beam_size=settings.youtube_asr_beam_size,
-            condition_on_previous_text=False,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": settings.youtube_asr_vad_min_silence_ms},
-        )
-        result = [
-            {
-                "text": _clean_asr_text(getattr(segment, "text", "")),
-                "start": start_seconds + int(float(getattr(segment, "start", 0))),
-                "duration": max(
-                    0.0,
-                    float(getattr(segment, "end", 0)) - float(getattr(segment, "start", 0)),
-                ),
-            }
-            for segment in segments
-            if _clean_asr_text(getattr(segment, "text", ""))
-        ]
+        result = _transcribe(audio_path, start_seconds=start_seconds)
         _write_cache(cache_path, result)
         return result
+
+
+def _transcribe(audio_path: Path, *, start_seconds: int) -> list[dict[str, Any]]:
+    """Transcribe a downloaded audio file with the configured backend.
+
+    Both backends return the SAME shape — list of {text, start, duration} — so
+    nothing downstream (segmenting, prompt building, extraction) cares which ran.
+    """
+    backend = (settings.youtube_asr_backend or "local").lower()
+    if backend == "openai":
+        return _transcribe_openai(audio_path, start_seconds=start_seconds)
+    if backend == "local":
+        return _transcribe_local(audio_path, start_seconds=start_seconds)
+    raise ParseError(
+        f"Unknown YOUTUBE_ASR_BACKEND {backend!r} (expected 'local' or 'openai')"
+    )
+
+
+def _transcribe_local(audio_path: Path, *, start_seconds: int) -> list[dict[str, Any]]:
+    """faster-whisper, running on this machine's CPU/GPU."""
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise ParseError("faster-whisper is required for the local YouTube ASR backend") from exc
+
+    model = WhisperModel(
+        settings.youtube_asr_model_size,
+        device=settings.youtube_asr_device,
+        compute_type=settings.youtube_asr_compute_type,
+    )
+    segments, _ = model.transcribe(
+        str(audio_path),
+        language=settings.youtube_asr_language or None,
+        initial_prompt=settings.youtube_asr_initial_prompt or None,
+        beam_size=settings.youtube_asr_beam_size,
+        condition_on_previous_text=False,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": settings.youtube_asr_vad_min_silence_ms},
+    )
+    return [
+        {
+            "text": _clean_asr_text(getattr(segment, "text", "")),
+            "start": start_seconds + int(float(getattr(segment, "start", 0))),
+            "duration": max(
+                0.0,
+                float(getattr(segment, "end", 0)) - float(getattr(segment, "start", 0)),
+            ),
+        }
+        for segment in segments
+        if _clean_asr_text(getattr(segment, "text", ""))
+    ]
+
+
+def _transcribe_openai(audio_path: Path, *, start_seconds: int) -> list[dict[str, Any]]:
+    """OpenAI Whisper API. No local model/GPU; reuses OPENAI_API_KEY.
+
+    Uses verbose_json + segment granularity so we keep per-segment timestamps
+    (needed for the deep links back into the video).
+    """
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise ParseError("openai is required for the OpenAI Whisper ASR backend") from exc
+    if not settings.openai_api_key:
+        raise ParseError("OPENAI_API_KEY is required for the OpenAI Whisper ASR backend")
+
+    size_mb = audio_path.stat().st_size / (1024 * 1024)
+    if size_mb > settings.youtube_asr_openai_max_mb:
+        raise ParseError(
+            f"Audio is {size_mb:.1f}MB, over the OpenAI Whisper "
+            f"{settings.youtube_asr_openai_max_mb}MB limit. Set YOUTUBE_ASR_DEFAULT_CLIP_MINUTES "
+            f"to transcribe a shorter window, or use the local backend."
+        )
+
+    client = OpenAI(api_key=settings.openai_api_key)
+    try:
+        with audio_path.open("rb") as fh:
+            resp = client.audio.transcriptions.create(
+                model=settings.youtube_asr_openai_model,
+                file=fh,
+                language=settings.youtube_asr_language or None,
+                prompt=settings.youtube_asr_initial_prompt or None,
+                response_format="verbose_json",
+                timestamp_granularities=["segment"],
+            )
+    except Exception as exc:  # network / API errors
+        raise ParseError(f"OpenAI Whisper transcription failed: {exc}") from exc
+
+    result: list[dict[str, Any]] = []
+    for segment in getattr(resp, "segments", None) or []:
+        text = _clean_asr_text(_segment_field(segment, "text"))
+        if not text:
+            continue
+        start = float(_segment_field(segment, "start") or 0)
+        end = float(_segment_field(segment, "end") or 0)
+        result.append(
+            {
+                "text": text,
+                "start": start_seconds + int(start),
+                "duration": max(0.0, end - start),
+            }
+        )
+    return result
+
+
+def _segment_field(segment: Any, name: str) -> Any:
+    """Read a field off an OpenAI segment (object in newer SDKs, dict in older)."""
+    if isinstance(segment, dict):
+        return segment.get(name)
+    return getattr(segment, name, None)
 
 
 def _fetch_video_info(youtube_dl_cls: Any, video_id: str) -> dict[str, Any]:
@@ -183,8 +267,20 @@ def _effective_clip_seconds(clip_seconds: int | None) -> int | None:
 def _cache_path(video_id: str, *, start_seconds: int, clip_seconds: int | None) -> Path | None:
     if not settings.youtube_asr_cache_enabled:
         return None
-    cache_key = "_".join(
-        [
+    backend = (settings.youtube_asr_backend or "local").lower()
+    if backend == "openai":
+        parts = [
+            video_id,
+            "openai",
+            settings.youtube_asr_openai_model,
+            settings.youtube_asr_language or "auto",
+            _prompt_hash(settings.youtube_asr_initial_prompt),
+            str(start_seconds),
+            str(clip_seconds or 0),
+        ]
+    else:
+        # Local key format kept verbatim so previously-warmed caches still hit.
+        parts = [
             video_id,
             settings.youtube_asr_model_size,
             settings.youtube_asr_device,
@@ -195,7 +291,7 @@ def _cache_path(video_id: str, *, start_seconds: int, clip_seconds: int | None) 
             str(start_seconds),
             str(clip_seconds or 0),
         ]
-    )
+    cache_key = "_".join(parts)
     safe_key = "".join(char if char.isalnum() or char in "._-" else "_" for char in cache_key)
     return Path(settings.youtube_asr_cache_dir) / f"{safe_key}.json"
 
