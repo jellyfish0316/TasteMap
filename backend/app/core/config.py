@@ -54,6 +54,33 @@ class Settings(BaseSettings):
     # Per-platform credentials (optional; each owner fills their own)
     google_maps_api_key: str | None = None
     youtube_api_key: str | None = None
+    youtube_frame_ocr_enabled: bool = False
+    youtube_frame_ocr_interval_seconds: int = 8
+    youtube_frame_ocr_max_minutes: int = 20
+    youtube_frame_ocr_max_frames: int = 180
+    youtube_frame_ocr_languages: str = "chi_tra+eng"
+    youtube_asr_enabled: bool = False
+    #: ASR backend: "local" (faster-whisper, CPU/GPU on this box) or "openai"
+    #: (OpenAI Whisper API — reuses OPENAI_API_KEY, no local model/GPU needed).
+    youtube_asr_backend: str = "local"
+    #: OpenAI Whisper model + per-file upload ceiling (the API rejects files > 25 MB).
+    youtube_asr_openai_model: str = "whisper-1"
+    youtube_asr_openai_max_mb: int = 25
+    youtube_asr_model_size: str = "small"
+    youtube_asr_device: str = "cpu"
+    youtube_asr_compute_type: str = "int8"
+    youtube_asr_language: str | None = "zh"
+    youtube_asr_max_minutes: int = 20
+    youtube_asr_beam_size: int = 1
+    youtube_asr_vad_min_silence_ms: int = 500
+    youtube_asr_initial_prompt: str = (
+        "這是台灣中文美食旅遊影片，內容可能包含餐廳、店名、地名、地址、菜名、"
+        "價格、夜市、小吃、咖啡廳、甜點、牛肉湯、米糕、鍋燒意麵、滷肉飯。"
+    )
+    youtube_asr_cache_enabled: bool = True
+    youtube_asr_cache_dir: str = ".cache/youtube_asr"
+    youtube_asr_default_clip_minutes: int = 0
+    youtube_asr_channel_enabled: bool = False
     x_bearer_token: str | None = None
     instagram_token: str | None = None
     threads_token: str | None = None
