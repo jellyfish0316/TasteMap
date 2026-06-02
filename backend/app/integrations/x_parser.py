@@ -10,7 +10,7 @@ import requests
 
 
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT / ".env.example")
+load_dotenv(ROOT / ".env")
 from app.core.errors import ParseError
 from app.integrations.base import (
     ContentSegment,
