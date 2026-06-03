@@ -48,7 +48,7 @@ function replaceOnce(contents, needle, replacement) {
   return contents.replace(needle, replacement);
 }
 
-function patchProject(contents) {
+function patchProject(contents, appVersion) {
   if (contents.includes(`${IDS.target} /* ${EXTENSION_NAME} */`)) {
     return contents;
   }
@@ -178,7 +178,7 @@ function patchProject(contents) {
   );
 
   const buildSettings = (id, name, debug) =>
-    `\t\t${id} /* ${name} */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;\n\t\t\t\tCLANG_ENABLE_MODULES = YES;\n\t\t\t\tCURRENT_PROJECT_VERSION = 1;\n\t\t\t\tGENERATE_INFOPLIST_FILE = NO;\n\t\t\t\tINFOPLIST_FILE = ${EXTENSION_NAME}/Info.plist;\n\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 15.1;\n\t\t\t\tLD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";\n\t\t\t\tMARKETING_VERSION = 1.0;\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = ${EXTENSION_BUNDLE_ID};\n\t\t\t\tPRODUCT_MODULE_NAME = ${EXTENSION_NAME};\n\t\t\t\tPRODUCT_NAME = ${EXTENSION_NAME};\n\t\t\t\tSKIP_INSTALL = YES;\n${debug ? '\t\t\t\tSWIFT_OPTIMIZATION_LEVEL = "-Onone";\n' : ""}\t\t\t\tSWIFT_VERSION = 5.0;\n\t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";\n\t\t\t};\n\t\t\tname = ${name};\n\t\t};`;
+    `\t\t${id} /* ${name} */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;\n\t\t\t\tCLANG_ENABLE_MODULES = YES;\n\t\t\t\tCURRENT_PROJECT_VERSION = 1;\n\t\t\t\tGENERATE_INFOPLIST_FILE = NO;\n\t\t\t\tINFOPLIST_FILE = ${EXTENSION_NAME}/Info.plist;\n\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 15.1;\n\t\t\t\tLD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";\n\t\t\t\tMARKETING_VERSION = ${appVersion};\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = ${EXTENSION_BUNDLE_ID};\n\t\t\t\tPRODUCT_MODULE_NAME = ${EXTENSION_NAME};\n\t\t\t\tPRODUCT_NAME = ${EXTENSION_NAME};\n\t\t\t\tSKIP_INSTALL = YES;\n${debug ? '\t\t\t\tSWIFT_OPTIMIZATION_LEVEL = "-Onone";\n' : ""}\t\t\t\tSWIFT_VERSION = 5.0;\n\t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";\n\t\t\t};\n\t\t\tname = ${name};\n\t\t};`;
 
   contents = insertBeforeEndSection(
     contents,
@@ -208,8 +208,11 @@ module.exports = function withIosShareExtension(config) {
         `${projectName}.xcodeproj`,
         "project.pbxproj",
       );
+      // The extension's version MUST match the host app's CFBundleShortVersionString,
+      // or iOS silently refuses to register it (it won't appear in any share sheet).
+      const appVersion = modConfig.version || "1.0";
       const contents = fs.readFileSync(pbxprojPath, "utf8");
-      fs.writeFileSync(pbxprojPath, patchProject(contents));
+      fs.writeFileSync(pbxprojPath, patchProject(contents, appVersion));
 
       return modConfig;
     },

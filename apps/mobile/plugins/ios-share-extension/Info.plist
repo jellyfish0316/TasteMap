@@ -22,13 +22,10 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSExtension</key>
     <dict>
+      <!-- TEMP DEBUG: force the extension to appear for all share content.
+           Revert to the dict rule (Text + WebURL max 1) before shipping. -->
       <key>NSExtensionActivationRule</key>
-      <dict>
-        <key>NSExtensionActivationSupportsText</key>
-        <true/>
-        <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-        <integer>1</integer>
-      </dict>
+      <string>TRUEPREDICATE</string>
       <key>NSExtensionPointIdentifier</key>
       <string>com.apple.share-services</string>
       <key>NSExtensionPrincipalClass</key>
