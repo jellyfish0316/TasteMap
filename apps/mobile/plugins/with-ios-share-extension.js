@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 
 const EXTENSION_NAME = "TasteMapShareExtension";
-const EXTENSION_BUNDLE_ID = "com.tastemap.app.shareextension";
+const EXTENSION_BUNDLE_ID = "com.bryan930316.tastemap.shareextension";
 
 const IDS = {
   target: "A1B2C3D4E5F60718293A0001",

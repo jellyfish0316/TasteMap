@@ -17,10 +17,15 @@ export default function ExploreScreen() {
   const [collectionId, setCollectionId] = useState<string | null>(null);
   const [placeId, setPlaceId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!ready || !token) return;
     void socialApi.feed().then(setFeed).catch(() => setFeed([]));
+    void socialApi
+      .following()
+      .then((us) => setFollowingIds(new Set(us.map((u) => u.id))))
+      .catch(() => setFollowingIds(new Set()));
   }, [ready, token]);
 
   useEffect(() => {
@@ -54,7 +59,13 @@ export default function ExploreScreen() {
           keyExtractor={(u) => u.id}
           contentContainerStyle={{ padding: 16, gap: 8 }}
           ListEmptyComponent={<EmptyState title="找不到使用者" body="換個 username 或顯示名稱試試。" />}
-          renderItem={({ item }) => <UserRow user={item} onOpen={() => setProfileId(item.id)} />}
+          renderItem={({ item }) => (
+            <UserRow
+              user={item}
+              initialFollowing={followingIds.has(item.id)}
+              onOpen={() => setProfileId(item.id)}
+            />
+          )}
         />
       ) : (
         <FlatList
@@ -109,9 +120,22 @@ export default function ExploreScreen() {
   );
 }
 
-function UserRow({ user, onOpen }: { user: UserPublic; onOpen: () => void }) {
-  const [following, setFollowing] = useState(false);
+function UserRow({
+  user,
+  initialFollowing,
+  onOpen,
+}: {
+  user: UserPublic;
+  initialFollowing: boolean;
+  onOpen: () => void;
+}) {
+  const [following, setFollowing] = useState(initialFollowing);
   const [busy, setBusy] = useState(false);
+
+  // Sync once the following list resolves (search results can render first).
+  useEffect(() => {
+    setFollowing(initialFollowing);
+  }, [initialFollowing]);
 
   async function toggle() {
     setBusy(true);

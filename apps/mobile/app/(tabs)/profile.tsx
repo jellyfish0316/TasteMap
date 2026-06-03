@@ -1,25 +1,36 @@
-import { collectionApi } from "@tastemap/api-client";
+import { collectionApi, placeApi, socialApi } from "@tastemap/api-client";
 import type { Collection } from "@tastemap/types";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
+import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { CollectionDetailModal, CollectionRow } from "@/components/CollectionDetailView";
 import { PlaceDetailSheet } from "@/components/PlaceDetailSheet";
-import { PlaceSearchModal } from "@/components/PlaceSearchModal";
-import { Avatar, EmptyState, IconButton, PrimaryButton } from "@/components/mobileUi";
+import { Avatar, EmptyState } from "@/components/mobileUi";
 import { useAuthStore } from "@/stores/authStore";
+
+function Stat({ value, label }: { value: number; label: string }) {
+  return (
+    <View className="flex-1 items-center">
+      <Text className="font-sans text-2xl font-extrabold text-ink">{value}</Text>
+      <Text className="mt-1 font-sans text-xs text-ink-3">{label}</Text>
+    </View>
+  );
+}
 
 export default function ProfileScreen() {
   const { ready, token, user, logout } = useAuthStore();
   const [collections, setCollections] = useState<Collection[]>([]);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [placeId, setPlaceId] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
+  const [placeCount, setPlaceCount] = useState(0);
+  const [followingCount, setFollowingCount] = useState(0);
 
   async function refresh() {
     if (!ready || !token) return;
     void collectionApi.list().then(setCollections).catch(() => setCollections([]));
+    void placeApi.myMap().then((p) => setPlaceCount(p.length)).catch(() => setPlaceCount(0));
+    void socialApi.following().then((f) => setFollowingCount(f.length)).catch(() => setFollowingCount(0));
   }
 
   useEffect(() => {
@@ -34,30 +45,32 @@ export default function ProfileScreen() {
         contentContainerStyle={{ padding: 16, gap: 10 }}
         ListHeaderComponent={
           <View className="mb-2">
-            <View className="flex-row items-center gap-3 rounded-md bg-surface p-4 shadow-sh-1">
-              <Avatar label={user?.display_name || user?.username || "?"} size={56} />
-              <View className="flex-1">
-                <Text className="font-sans text-xl font-extrabold text-ink">
-                  {user?.display_name || user?.username || "—"}
-                </Text>
-                {user?.username && (
-                  <Text className="font-sans text-sm text-ink-3">@{user.username}</Text>
-                )}
-              </View>
+            <View className="items-center pt-2">
+              <Avatar label={user?.display_name || user?.username || "?"} size={88} />
+              <Text className="mt-3 font-sans text-2xl font-extrabold text-ink">
+                {user?.display_name || user?.username || "—"}
+              </Text>
+              {user?.username && (
+                <Text className="mt-1 font-sans text-base text-ink-3">@{user.username}</Text>
+              )}
+              {user?.email && (
+                <Text className="mt-0.5 font-sans text-sm text-ink-4">{user.email}</Text>
+              )}
             </View>
-            <View className="mt-4">
-              <PrimaryButton label="新增地點" onPress={() => setAddOpen(true)} />
+            <View className="mt-6 flex-row items-center rounded-md bg-surface-2 py-5 shadow-sh-1">
+              <Stat value={collections.length} label="清單" />
+              <View style={{ width: StyleSheet.hairlineWidth }} className="h-8 bg-line" />
+              <Stat value={placeCount} label="地點" />
+              <View style={{ width: StyleSheet.hairlineWidth }} className="h-8 bg-line" />
+              <Stat value={followingCount} label="追蹤中" />
             </View>
-            <View className="mt-6 flex-row items-end justify-between">
-              <View>
-                <Text className="font-sans text-xs font-extrabold uppercase tracking-wide text-ink-3">
-                  我的清單
-                </Text>
-                <Text className="mt-1 font-sans text-sm text-ink-3">
-                  {collections.length} 個 collections
-                </Text>
-              </View>
-              <IconButton label="重新整理" icon="↻" onPress={refresh} />
+            <View className="mt-6">
+              <Text className="font-sans text-xs font-extrabold uppercase tracking-wide text-ink-3">
+                我的清單
+              </Text>
+              <Text className="mt-1 font-sans text-sm text-ink-3">
+                {collections.length} 個 collections
+              </Text>
             </View>
           </View>
         }
@@ -81,12 +94,6 @@ export default function ProfileScreen() {
         onOpenPlace={(id) => setPlaceId(id)}
       />
       <PlaceDetailSheet placeId={placeId} onClose={() => setPlaceId(null)} />
-      <PlaceSearchModal
-        visible={addOpen}
-        collections={collections}
-        onClose={() => setAddOpen(false)}
-        onSaved={() => void refresh()}
-      />
     </SafeAreaView>
   );
 }

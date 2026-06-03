@@ -311,7 +311,7 @@ export default function MapScreen() {
           >
             <Text className="font-sans text-base font-extrabold text-ink">你的地圖</Text>
             <Text className="mt-0.5 font-sans text-xs font-semibold text-ink-3">
-              {visiblePins.length} 個地點 · {collections.length} 個清單
+              {minePins.length} 個地點 · {collections.length} 個清單
             </Text>
           </Pressable>
         </View>

@@ -9,7 +9,7 @@
     "newArchEnabled": false,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.tastemap.app",
+      "bundleIdentifier": "com.bryan930316.tastemap",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "TasteMap shows nearby saved places on the map."
       }
